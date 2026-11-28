@@ -107,14 +107,13 @@ class ArchiveGraph:
                 return
         elif kind == "manifest" and set(node) == {"type", "state", "files"}:
             files = node["files"]
-            if isinstance(node["state"], str) and isinstance(files, list):
-                if all(
-                    isinstance(file, dict)
-                    and isinstance(file.get("object_id"), str)
-                    and "content" not in file
-                    for file in files
-                ):
-                    return
+            if isinstance(node["state"], str) and isinstance(files, list) and all(
+                isinstance(file, dict)
+                and isinstance(file.get("object_id"), str)
+                and "content" not in file
+                for file in files
+            ):
+                return
         raise _invalid("Некорректная структура объекта архива")
 
     def _node(self, key: str, *kinds: str) -> dict:

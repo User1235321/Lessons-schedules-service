@@ -6,6 +6,7 @@ from fastapi import APIRouter, Form, UploadFile
 from pydantic import TypeAdapter, ValidationError
 
 from app.api.deps import CurrentUserDep, UseCasesDep
+from app.api.schemas.column_mapping import validate_mapping
 from app.api.schemas.project_archive import prepare_project
 from app.api.schemas.resource_import import resource_rows
 from app.api.schemas.schedule_import import ScheduleImportResponse, parse_schedule
@@ -47,6 +48,7 @@ def import_schedule(
         raise InvalidValue(
             "Ожидается JSON-объект сопоставления столбцов", field="mapping"
         ) from error
+    validate_mapping(columns)
     mime = file.content_type or "application/octet-stream"
     upload = Upload(name, extension, content, mime)
     if import_mode == "PROJECT":
@@ -54,11 +56,9 @@ def import_schedule(
             user_id,
             project,
             upload,
-            lambda ids, destination: prepare_project(content, ids, destination),
+            lambda ids, destination: prepare_project(content, ids, destination, user_id),
         )
     elif resource is not None:
-        if len(set(columns.values())) != len(columns):
-            raise InvalidValue("Два столбца сопоставлены одному полю", field="mapping")
         result = use_cases.import_resources().execute(
             user_id,
             project,

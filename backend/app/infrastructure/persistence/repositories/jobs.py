@@ -25,6 +25,18 @@ class SqlJobRepository:
         query = select(JobRow.id).where(JobRow.project_id == project_id).exists()
         return bool(self._session.scalar(select(query)))
 
+    def list_in_project(self, project_id: ProjectId) -> list[Job]:
+        rows = self._session.scalars(
+            select(JobRow)
+            .where(JobRow.project_id == project_id)
+            .order_by(JobRow.created_at, JobRow.id)
+        )
+        return [job_to_domain(row) for row in rows]
+
+    def get_problem(self, job_id: JobId) -> ScheduleProblem | None:
+        row = self._session.get(JobProblemRow, job_id)
+        return problem_codec.validate_python(row.problem) if row is not None else None
+
     def add(self, job: Job) -> None:
         self._session.add(job_to_row(job))
         try:

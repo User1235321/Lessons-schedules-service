@@ -1,10 +1,18 @@
 import json
+from base64 import b64encode
 from typing import Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
 
 from app.api.schemas import academic, academic_resources
+from app.api.schemas.archive_history import (
+    PortableFile,
+    PortableJob,
+    restore_file,
+    restore_job,
+    validate_scores,
+)
 from app.api.schemas.constraints import ConstraintResponse, CriterionSchema
 from app.api.schemas.jobs import ScheduleResponse
 from app.api.schemas.projects import CreateProjectRequest, ProjectResponse
@@ -15,13 +23,17 @@ from app.application.import_export.projects import ArchivedResource, ProjectCont
 from app.application.import_export.resources import OPERATIONS
 from app.application.shared.ports import IdGenerator
 from app.domain.files import MAX_UPLOAD_BYTES
+from app.domain.scheduling.job import JobStatus
 from app.domain.scheduling.schedule import CriterionScore, Schedule, ScheduleSource
 from app.domain.shared.errors import InvalidValue
-from app.domain.shared.ids import ProjectId, ScheduleEntryId, ScheduleId
+from app.domain.shared.ids import JobId, ProjectId, ScheduleEntryId, ScheduleId, UserId
 
 
 class PortableSchedule(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    id: UUID | None = None
+    source: ScheduleSource = ScheduleSource.IMPORTED
+    job_id: UUID | None = None
     created_at: AwareDatetime
     result_index: int | None = Field(gt=0, le=2**31 - 1)
     criterion_scores: dict[str, FiniteFloat] | None
@@ -30,7 +42,7 @@ class PortableSchedule(BaseModel):
 
 class Archive(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    version: Literal[1]
+    version: Literal[1, 2]
     project: CreateProjectRequest
     subjects: list[dict]
     groups: list[dict]
@@ -42,6 +54,8 @@ class Archive(BaseModel):
     constraints: list[dict]
     criteria: list[CriterionSchema]
     schedules: list[PortableSchedule]
+    jobs: list[PortableJob] = Field(default_factory=list)
+    files: list[PortableFile] = Field(default_factory=list)
 
 
 def encode_project(contents: ProjectContents) -> bytes:
@@ -55,14 +69,10 @@ def encode_project(contents: ProjectContents) -> bytes:
         groups.append(row)
     schedules = []
     for schedule in contents.schedules:
-        data = ScheduleResponse.of(schedule).model_dump(
-            mode="json", include={"entries", "result_index", "criterion_scores"}
-        )
-        for entry in data["entries"]:
-            del entry["id"]
+        data = ScheduleResponse.of(schedule).model_dump(mode="json", exclude={"project_id"})
         schedules.append(dict(data, created_at=schedule.created_at.isoformat()))
     document = {
-        "version": 1,
+        "version": 2,
         "project": project,
         "groups": groups,
         "subgroups": subgroups,
@@ -91,6 +101,24 @@ def encode_project(contents: ProjectContents) -> bytes:
         ],
         "criteria": [CriterionSchema.of(x).model_dump(mode="json") for x in contents.criteria],
         "schedules": schedules,
+        "jobs": [
+            PortableJob(job=x.job, problem=x.problem).model_dump(mode="json")
+            for x in contents.jobs
+        ],
+        "files": [
+            PortableFile(
+                id=x.file.id,
+                category=x.file.category,
+                original_name=x.file.original_name,
+                file_format=x.file.file_format,
+                size_bytes=x.file.size_bytes,
+                created_at=x.file.created_at,
+                schedule_id=x.file.schedule_id,
+                job_id=x.file.job_id,
+                content=b64encode(x.content).decode("ascii"),
+            ).model_dump(mode="json")
+            for x in contents.files
+        ],
     }
     content = json.dumps(
         document, ensure_ascii=False, allow_nan=False, separators=(",", ":")
@@ -116,8 +144,10 @@ _SCOPES = {"GROUP": "groups", "SUBGROUP": "subgroups", "STREAM": "streams", "WOR
 class ArchiveIds:
     def __init__(self, archive: Archive, ids: IdGenerator):
         self.ids = ids
-        self.by_kind = {kind: {} for kind in OPERATIONS}
-        for kind, mapping in self.by_kind.items():
+        self.by_kind = {kind: {} for kind in (*OPERATIONS, "jobs", "schedules", "entries", "files")}
+        self.historical_ids = {kind: {} for kind in self.by_kind}
+        for kind in OPERATIONS:
+            mapping = self.by_kind[kind]
             for index, row in enumerate(getattr(archive, kind), 1):
                 try:
                     original = UUID(str(row.get("id")))
@@ -126,6 +156,26 @@ class ArchiveIds:
                 if original in mapping:
                     raise InvalidValue("Повторяющийся идентификатор", field=f"{kind}.{index}.id")
                 mapping[original] = ids.new_id()
+        if archive.version == 2:
+            for job in archive.jobs:
+                self.register("jobs", job.job.id)
+            for schedule in archive.schedules:
+                if not {"id", "source", "job_id"} <= schedule.model_fields_set:
+                    raise InvalidValue("Не указано происхождение расписания", field="schedules")
+                self.register("schedules", schedule.id)
+                for entry in schedule.entries:
+                    self.register("entries", entry.get("id"))
+            for file in archive.files:
+                self.register("files", file.id)
+
+    def register(self, kind, value):
+        try:
+            original = UUID(str(value))
+        except ValueError:
+            raise InvalidValue("Нужен UUID записи", field=kind) from None
+        if original in self.by_kind[kind]:
+            raise InvalidValue("Повторяющийся идентификатор", field=kind)
+        self.by_kind[kind][original] = self.ids.new_id()
 
     def lookup(self, kind, value, field, *, historical=False):
         if value is None:
@@ -138,8 +188,10 @@ class ArchiveIds:
         if original not in mapping:
             if not historical:
                 raise InvalidValue("В архиве отсутствует связанный ресурс", field=field)
-            # В старом расписании может остаться идентификатор уже удалённого ресурса.
-            mapping[original] = self.ids.new_id()
+            missing = self.historical_ids[kind]
+            if original not in missing:
+                missing[original] = self.ids.new_id()
+            return str(missing[original])
         return str(mapping[original])
 
     def remap(self, row, *, historical=False):
@@ -152,7 +204,9 @@ class ArchiveIds:
             if key in _REFERENCES:
                 result[key] = self.lookup(_REFERENCES[key], value, key, historical=historical)
             elif key == "group_ids" and isinstance(value, list):
-                result[key] = [self.lookup("groups", item, key) for item in value]
+                result[key] = [
+                    self.lookup("groups", item, key, historical=historical) for item in value
+                ]
             elif key == "scope" and isinstance(value, dict) and value.get("id") is not None:
                 kind = (
                     _SCOPES.get(value.get("type")) if isinstance(value.get("type"), str) else None
@@ -165,9 +219,15 @@ class ArchiveIds:
         return result
 
 
-def prepare_project(content: bytes, ids: IdGenerator, destination: ProjectId) -> ProjectRestore:
+def prepare_project(
+    content: bytes, ids: IdGenerator, destination: ProjectId, user: UserId
+) -> ProjectRestore:
     try:
         archive = Archive.model_validate_json(content)
+        if archive.version == 2 and not {"jobs", "files"} <= archive.model_fields_set:
+            raise InvalidValue("В архиве отсутствует история проекта", field="file")
+        if archive.version == 1 and (archive.jobs or archive.files):
+            raise InvalidValue("История поддерживается архивом версии 2", field="version")
         if archive.project.model_fields_set != set(CreateProjectRequest.model_fields):
             raise InvalidValue("В архиве нужны все настройки проекта", field="project")
         check_storage_values(archive.project.model_dump())
@@ -183,6 +243,7 @@ def prepare_project(content: bytes, ids: IdGenerator, destination: ProjectId) ->
                         mapping.by_kind[kind][old], number, resource_change(kind, values, None)
                     )
                 )
+        jobs = [restore_job(record, mapping, destination) for record in archive.jobs]
         schedules = []
         for source in archive.schedules:
             entries = []
@@ -190,15 +251,27 @@ def prepare_project(content: bytes, ids: IdGenerator, destination: ProjectId) ->
                 check_nesting(row, "entries")
                 check_storage_values(row)
                 entry = ImportedEntry.model_validate(mapping.remap(row, historical=True)).to_entry(
-                    ScheduleEntryId(ids.new_id())
+                    ScheduleEntryId(UUID(mapping.lookup("entries", row["id"], "entries.id")))
+                    if archive.version == 2
+                    else ScheduleEntryId(ids.new_id())
                 )
                 entries.append(entry)
             scores = source.criterion_scores
+            validate_scores(scores)
+            if archive.version == 1 and (
+                source.source is not ScheduleSource.IMPORTED or source.job_id is not None
+            ):
+                raise InvalidValue("Происхождение поддерживается архивом версии 2", field="version")
             schedules.append(
                 Schedule(
-                    id=ScheduleId(ids.new_id()),
+                    id=ScheduleId(UUID(mapping.lookup("schedules", source.id, "schedules.id")))
+                    if archive.version == 2
+                    else ScheduleId(ids.new_id()),
                     project_id=destination,
-                    source=ScheduleSource.IMPORTED,
+                    source=source.source,
+                    job_id=JobId(UUID(mapping.lookup("jobs", source.job_id, "job_id")))
+                    if source.job_id is not None
+                    else None,
                     created_at=source.created_at,
                     result_index=source.result_index,
                     entries=tuple(entries),
@@ -207,12 +280,26 @@ def prepare_project(content: bytes, ids: IdGenerator, destination: ProjectId) ->
                     else tuple(CriterionScore(k, v) for k, v in scores.items()),
                 )
             )
+        jobs_by_id = {record.job.id: record.job for record in jobs}
+        variants = set()
+        for schedule in schedules:
+            if schedule.job_id is None:
+                continue
+            if jobs_by_id[schedule.job_id].status is not JobStatus.COMPLETED:
+                raise InvalidValue("Расписание связано с незавершённым заданием", field="job_id")
+            variant = (schedule.job_id, schedule.result_index)
+            if variant in variants:
+                raise InvalidValue("Повторяющийся вариант задания", field="result_index")
+            variants.add(variant)
+        files = [restore_file(record, mapping, destination, user) for record in archive.files]
         return ProjectRestore(
             archive.project.name,
             archive.project.settings_changes(),
             resources,
             tuple(c.to_domain() for c in archive.criteria),
             schedules,
+            jobs,
+            files,
         )
     except ValidationError as error:
         first = error.errors()[0]

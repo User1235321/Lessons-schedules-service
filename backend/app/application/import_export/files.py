@@ -19,6 +19,14 @@ CONTENT_TYPES = {
 }
 
 
+def cleanup_objects(storage: ObjectStorage, keys: list[ObjectKey]) -> None:
+    for key in reversed(keys):
+        try:
+            storage.delete(key)
+        except ObjectStorageError:
+            logger.exception("Не удалось удалить объект после ошибки фиксации: %s", key)
+
+
 def store_and_commit(
     uow: UnitOfWork, storage: ObjectStorage, file: StoredFile, content: bytes, content_type: str
 ) -> None:
@@ -28,10 +36,7 @@ def store_and_commit(
         uow.files.add(file)
         uow.commit()
     except Exception:
-        try:
-            storage.delete(key)
-        except ObjectStorageError:
-            logger.exception("Не удалось удалить объект после ошибки фиксации: %s", file.id)
+        cleanup_objects(storage, [key])
         raise
 
 

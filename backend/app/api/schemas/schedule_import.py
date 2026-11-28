@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, Field, ValidationError
 
 from app.api.schemas.academic import HourMinute
+from app.api.schemas.column_mapping import mapped_columns
 from app.api.schemas.files import StoredFileResponse
 from app.api.schemas.schedules import ScheduleValidationResponse, TeacherAssignmentRequest
 from app.api.schemas.table_rows import import_rows
@@ -60,7 +61,7 @@ def parse_schedule(
         if not isinstance(raw, dict):
             issues.append(ImportIssue(index, None, "Ожидается строка с полями занятия"))
             continue
-        values = {mapping.get(k, k): v for k, v in raw.items() if v not in ("", None)}
+        values = {k: v for k, v in mapped_columns(raw, mapping).items() if v not in ("", None)}
         try:
             if isinstance(values.get("teachers"), str):
                 values["teachers"] = parse_nested_json(values["teachers"], "teachers")

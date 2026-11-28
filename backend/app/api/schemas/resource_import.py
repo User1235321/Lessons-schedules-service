@@ -3,6 +3,7 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from app.api.schemas import academic, academic_resources
+from app.api.schemas.column_mapping import mapped_columns
 from app.api.schemas.constraints import CreateConstraintRequest, UpdateConstraintRequest
 from app.api.schemas.table_rows import import_rows
 from app.api.schemas.transfer_values import check_nesting, check_storage_values, parse_nested_json
@@ -54,11 +55,7 @@ def resource_rows(content, extension, resource, mapping):
         try:
             if not isinstance(raw, dict):
                 raise InvalidValue("Ожидается объект с полями ресурса", field="row")
-            values = {
-                mapping.get(key, key): value
-                for key, value in raw.items()
-                if not mapping or key in mapping
-            }
+            values = mapped_columns(raw, mapping)
             identifier = values.pop("id", raw.get("id"))
             try:
                 existing = UUID(str(identifier)) if identifier not in (None, "") else None

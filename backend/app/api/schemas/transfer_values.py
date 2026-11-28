@@ -1,4 +1,5 @@
 import json
+from math import isfinite
 
 from app.domain.shared.errors import InvalidValue
 
@@ -31,6 +32,7 @@ def check_storage_values(value, field: str = "file") -> None:
     """PostgreSQL хранит UTF-8 без NUL и 32-битные целые для числовых полей проекта."""
     if isinstance(value, dict):
         for name, item in value.items():
+            check_storage_values(name, field)
             check_storage_values(item, str(name))
     elif isinstance(value, (list, tuple)):
         for item in value:
@@ -42,5 +44,7 @@ def check_storage_values(value, field: str = "file") -> None:
             value.encode("utf-8")
         except UnicodeEncodeError:
             raise InvalidValue("Некорректный символ Unicode", field=field) from None
+    elif isinstance(value, float) and not isfinite(value):
+        raise InvalidValue("Ожидается конечное число", field=field)
     elif isinstance(value, int) and not -(2**31) <= value < 2**31:
         raise InvalidValue("Значение выходит за диапазон целого числа", field=field)

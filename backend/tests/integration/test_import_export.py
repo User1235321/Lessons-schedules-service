@@ -372,3 +372,123 @@ def test_commit_failure_preserves_file_and_does_not_leak_export(
     assert dict(objects) == before
     assert api.get("/files/" + file["id"], headers=owner).content == original
     assert api.get(f"/projects/{project}/files", headers=owner).json() == [file]
+
+
+@pytest.mark.parametrize(
+    ("header", "row", "column"),
+    [
+        ('"Название; дисциплина",Количество', "Математика,25", "Название; дисциплина"),
+        ('"Название, дисциплина";Количество', "Математика;25", "Название, дисциплина"),
+        ('"Название;\nдисциплина",Количество', "Математика,25", "Название;\nдисциплина"),
+        ("Название, дисциплина;Количество", "Математика;25", "Название, дисциплина"),
+        ("Название; дисциплина,Количество", "Математика,25", "Название; дисциплина"),
+    ],
+)
+def test_csv_delimiter_respects_quoted_headers(api, objects, header, row, column):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    data = upload(
+        api,
+        owner,
+        project,
+        "RESOURCE",
+        "данные.csv",
+        f"{header}\n{row}\n".encode(),
+        resource="subjects",
+        mapping=json.dumps({column: "name"}),
+    ).json()
+    assert data["errors"] == [] and data["imported_count"] == 1
+    assert api.get(f"/projects/{project}/subjects", headers=owner).json()[0]["name"] == "Математика"
+
+
+@pytest.mark.parametrize("depth", [70, 1100])
+@pytest.mark.parametrize("mode", ["RESOURCE", "SCHEDULE"])
+def test_deep_json_cell_is_reported_without_losing_valid_rows(api, objects, depth, mode):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    nested = "[" * depth + "]" * depth
+    if mode == "RESOURCE":
+        content = (
+            f"name,student_count,availability\nПервая,2,[]\nБрак,2,{nested}\n"
+            "Последняя,3,[]\n"
+        )
+        fields = {"resource": "groups"}
+        field = "availability"
+    else:
+        content = (
+            "week,weekday,start_time,end_time,teachers\n"
+            f"ODD,MONDAY,09:00,10:40,[]\nODD,TUESDAY,09:00,10:40,{nested}\n"
+            "ODD,WEDNESDAY,09:00,10:40,[]\n"
+        )
+        fields = {}
+        field = "teachers"
+    data = upload(
+        api, owner, project, mode, "данные.csv", content.encode(), **fields
+    ).json()
+    assert data["imported_count"] == 2, data
+    assert [(issue["row"], issue["field"]) for issue in data["errors"]] == [(3, field)]
+    assert api.get("/files/" + data["file"]["id"], headers=owner).content == content.encode()
+
+
+@pytest.mark.parametrize(
+    ("mode", "parser", "fields"),
+    [
+        ("RESOURCE", "resource_rows", {"resource": "groups"}),
+        ("SCHEDULE", "parse_schedule", {}),
+        ("PROJECT", "prepare_project", {}),
+    ],
+)
+def test_upload_is_committed_before_parser_runs(
+    api, container, objects, monkeypatch, mode, parser, fields
+):
+    from app.api.routers import imports
+
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    content = b"[]"
+    group_path = f"/projects/{project}/groups"
+    if mode != "PROJECT":
+        created(api, group_path, owner, {"name": "Сохранённая", "student_count": 3})
+    before = api.get(group_path, headers=owner).json()
+
+    def fail_parse(*args):
+        with container.uow() as uow:
+            files = uow.files.list_in_project(UUID(project))
+            assert len(files) == 1
+            assert objects[files[0].object_key] == content
+        raise RuntimeError("test-parser-error")
+
+    monkeypatch.setattr(imports, parser, fail_parse)
+    with pytest.raises(RuntimeError, match="test-parser-error"):
+        upload(api, owner, project, mode, "данные.json", content, **fields)
+    history = api.get(f"/projects/{project}/files", headers=owner).json()
+    assert len(history) == 1 and history[0]["schedule_id"] is None
+    assert api.get("/files/" + history[0]["id"], headers=owner).content == content
+    assert api.get(group_path, headers=owner).json() == before
+
+
+def test_resource_changes_rollback_after_unexpected_parser_failure(
+    api, objects, monkeypatch
+):
+    from app.api.routers import imports
+
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    group_path = f"/projects/{project}/groups"
+    created(api, group_path, owner, {"name": "Сохранённая", "student_count": 3})
+    before = api.get(group_path, headers=owner).json()
+    content = b'[{"name":"new","student_count":2}]'
+    original_rows = imports.resource_rows
+
+    def fail_after_row(*args):
+        yield from original_rows(*args)
+        raise RuntimeError("test-parser-error")
+
+    monkeypatch.setattr(imports, "resource_rows", fail_after_row)
+    with pytest.raises(RuntimeError, match="test-parser-error"):
+        upload(api, owner, project, "RESOURCE", "данные.json", content, resource="groups")
+
+    assert api.get(group_path, headers=owner).json() == before
+    history = api.get(f"/projects/{project}/files", headers=owner).json()
+    assert len(history) == 1
+    assert api.get("/files/" + history[0]["id"], headers=owner).content == content

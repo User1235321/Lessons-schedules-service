@@ -1,4 +1,3 @@
-import json
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -6,7 +5,7 @@ from pydantic import ValidationError
 from app.api.schemas import academic, academic_resources
 from app.api.schemas.constraints import CreateConstraintRequest, UpdateConstraintRequest
 from app.api.schemas.table_rows import import_rows
-from app.api.schemas.transfer_values import check_storage_values
+from app.api.schemas.transfer_values import check_nesting, check_storage_values, parse_nested_json
 from app.application.import_export.resources import ResourceChange
 from app.application.import_export.schedules import ImportIssue
 from app.domain.shared.errors import InvalidValue
@@ -33,6 +32,7 @@ def resource_change(resource: str, data: dict, existing_id: UUID | None) -> Reso
         raise InvalidValue("Неизвестное поле ресурса", field=str(next(iter(unknown))))
     if not data:
         raise InvalidValue("Нет выбранных полей", field="mapping")
+    check_nesting(data, "row")
     body = schema.model_validate(data)
     check_storage_values(body.model_dump(exclude_unset=True))
     if resource == "subjects":
@@ -68,10 +68,7 @@ def resource_rows(content, extension, resource, mapping):
                 values = {k: v for k, v in values.items() if v not in ("", None)}
                 for key in values.keys() & _NESTED:
                     if isinstance(values[key], str):
-                        try:
-                            values[key] = json.loads(values[key])
-                        except ValueError:
-                            raise InvalidValue("Ожидается JSON в ячейке", field=key) from None
+                        values[key] = parse_nested_json(values[key], key)
             yield number, resource_change(resource, values, existing)
         except ValidationError as error:
             for item in error.errors():

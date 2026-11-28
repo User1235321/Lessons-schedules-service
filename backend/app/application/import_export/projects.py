@@ -4,9 +4,9 @@ from uuid import UUID
 
 from app.application.auth.access import owned_project
 from app.application.constraints.use_cases import ReplaceCriteria
-from app.application.import_export.files import store_and_commit
+from app.application.import_export.files import SaveUpload, Upload, lock_upload, store_and_commit
 from app.application.import_export.ports import ObjectStorage
-from app.application.import_export.resources import DataImportResult, ResourceChange, Upload
+from app.application.import_export.resources import DataImportResult, ResourceChange
 from app.application.import_export.schedules import ImportIssue
 from app.application.projects.use_cases import SettingsChanges, UpdateProject
 from app.application.shared.ports import Clock, IdGenerator
@@ -140,8 +140,12 @@ class ImportProject:
         upload: Upload,
         prepare: Callable[[IdGenerator, ProjectId], ProjectRestore],
     ) -> DataImportResult:
+        file = SaveUpload(self.uow, self.storage, self.ids, self.clock).execute(
+            user, project_id, upload
+        )
         with self.uow:
             project = owned_project(self.uow, project_id, user, for_update=True)
+            lock_upload(self.uow, file)
             errors = []
             count = 0
             schedule_ids = []
@@ -183,6 +187,5 @@ class ImportProject:
                         error.message,
                     )
                 )
-            file = upload.metadata(self.ids, self.clock, user, project_id)
-            store_and_commit(self.uow, self.storage, file, upload.content, upload.content_type)
+            self.uow.commit()
             return DataImportResult(file, count, schedule_ids, errors)

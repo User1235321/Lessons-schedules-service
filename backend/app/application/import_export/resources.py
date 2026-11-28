@@ -10,14 +10,14 @@ from app.application.academic.teachers import CreateTeacher, UpdateTeacher
 from app.application.academic.workloads import CreateWorkload, UpdateWorkload
 from app.application.auth.access import owned_project
 from app.application.constraints.use_cases import CreateConstraint, UpdateConstraint
-from app.application.import_export.files import store_and_commit
+from app.application.import_export.files import SaveUpload, Upload, lock_upload
 from app.application.import_export.ports import ObjectStorage
 from app.application.import_export.schedules import ImportIssue
 from app.application.shared.ports import Clock, IdGenerator
 from app.application.shared.uow import UnitOfWork
-from app.domain.files import StoredFile, StoredFileCategory
+from app.domain.files import StoredFile
 from app.domain.shared.errors import DomainError, InvalidValue, NotFound
-from app.domain.shared.ids import ProjectId, ScheduleId, StoredFileId, UserId
+from app.domain.shared.ids import ProjectId, ScheduleId, UserId
 
 OPERATIONS = {
     "subjects": (CreateSubject, UpdateSubject),
@@ -48,30 +48,6 @@ class ResourceChange:
 
 
 @dataclass(frozen=True)
-class Upload:
-    name: str
-    extension: str
-    content: bytes
-    content_type: str
-
-    def metadata(
-        self, ids: IdGenerator, clock: Clock, user: UserId, project: ProjectId
-    ) -> StoredFile:
-        file_id = StoredFileId(ids.new_id())
-        return StoredFile(
-            id=file_id,
-            project_id=project,
-            user_id=user,
-            category=StoredFileCategory.UPLOAD,
-            original_name=self.name,
-            file_format=self.extension,
-            size_bytes=len(self.content),
-            created_at=clock.now(),
-            object_key=f"projects/{project}/uploads/{file_id}.{self.extension}",
-        )
-
-
-@dataclass(frozen=True)
 class DataImportResult:
     file: StoredFile
     imported_count: int
@@ -94,10 +70,12 @@ class ImportResources:
         resource: str,
         rows: Callable[[], Iterable[tuple[int | None, ResourceChange | ImportIssue]]],
     ) -> DataImportResult:
+        if resource not in OPERATIONS:
+            raise InvalidValue("Неизвестный тип ресурса", field="resource")
+        file = SaveUpload(self.uow, self.storage, self.ids, self.clock).execute(user, project, upload)
         with self.uow:
-            owned_project(self.uow, project, user)
-            if resource not in OPERATIONS:
-                raise InvalidValue("Неизвестный тип ресурса", field="resource")
+            owned_project(self.uow, project, user, for_update=True)
+            lock_upload(self.uow, file)
             errors = []
             count = 0
             for number, row in rows():
@@ -115,6 +93,5 @@ class ImportResources:
                     count += 1
             if not count and not errors:
                 errors.append(ImportIssue(None, "file", "В файле нет строк"))
-            file = upload.metadata(self.ids, self.clock, user, project)
-            store_and_commit(self.uow, self.storage, file, upload.content, upload.content_type)
+            self.uow.commit()
             return DataImportResult(file, count, [], errors)

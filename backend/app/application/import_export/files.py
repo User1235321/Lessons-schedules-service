@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 from app.application.auth.access import owned_project
 from app.application.import_export.ports import ObjectKey, ObjectStorage, ObjectStorageError
+from app.application.shared.ports import Clock, IdGenerator
 from app.application.shared.uow import UnitOfWork
 from app.domain.files import StoredFile, StoredFileCategory
 from app.domain.shared.errors import NotFound
@@ -22,9 +23,9 @@ def store_and_commit(
     uow: UnitOfWork, storage: ObjectStorage, file: StoredFile, content: bytes, content_type: str
 ) -> None:
     key = ObjectKey(file.object_key)
-    uow.files.add(file)
     storage.put(key, content, content_type=content_type)
     try:
+        uow.files.add(file)
         uow.commit()
     except Exception:
         try:
@@ -32,6 +33,50 @@ def store_and_commit(
         except ObjectStorageError:
             logger.exception("Не удалось удалить объект после ошибки фиксации: %s", file.id)
         raise
+
+
+@dataclass(frozen=True)
+class Upload:
+    name: str
+    extension: str
+    content: bytes
+    content_type: str
+
+    def metadata(
+        self, ids: IdGenerator, clock: Clock, user: UserId, project: ProjectId
+    ) -> StoredFile:
+        file_id = StoredFileId(ids.new_id())
+        return StoredFile(
+            id=file_id,
+            project_id=project,
+            user_id=user,
+            category=StoredFileCategory.UPLOAD,
+            original_name=self.name,
+            file_format=self.extension,
+            size_bytes=len(self.content),
+            created_at=clock.now(),
+            object_key=f"projects/{project}/uploads/{file_id}.{self.extension}",
+        )
+
+
+@dataclass
+class SaveUpload:
+    uow: UnitOfWork
+    storage: ObjectStorage
+    ids: IdGenerator
+    clock: Clock
+
+    def execute(self, user: UserId, project: ProjectId, upload: Upload) -> StoredFile:
+        with self.uow:
+            owned_project(self.uow, project, user, for_update=True)
+            file = upload.metadata(self.ids, self.clock, user, project)
+            store_and_commit(self.uow, self.storage, file, upload.content, upload.content_type)
+            return file
+
+
+def lock_upload(uow: UnitOfWork, file: StoredFile) -> None:
+    if uow.files.get_owned(file.id, file.user_id, for_update=True) is None:
+        raise NotFound("Файл не найден", file_id=str(file.id))
 
 
 @dataclass

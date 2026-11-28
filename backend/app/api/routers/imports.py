@@ -9,8 +9,7 @@ from app.api.deps import CurrentUserDep, UseCasesDep
 from app.api.schemas.project_archive import prepare_project
 from app.api.schemas.resource_import import resource_rows
 from app.api.schemas.schedule_import import ScheduleImportResponse, parse_schedule
-from app.application.import_export.files import CONTENT_TYPES
-from app.application.import_export.resources import Upload
+from app.application.import_export.files import CONTENT_TYPES, Upload
 from app.domain.files import MAX_UPLOAD_BYTES, FileTooLarge, UnsupportedFileFormat
 from app.domain.shared.errors import InvalidValue
 from app.domain.shared.ids import ProjectId

@@ -1,6 +1,7 @@
 import csv
 import json
 from io import BytesIO, StringIO
+from itertools import islice
 from zipfile import BadZipFile, ZipFile
 
 from python_calamine import CalamineError, load_workbook
@@ -24,6 +25,32 @@ class _CsvRowError(ValueError):
         self.row = row
 
 
+def _csv_delimiter(data: str) -> str:
+    candidates = []
+    for delimiter in (",", ";"):
+        reader = csv.reader(StringIO(data, newline=""), delimiter=delimiter, strict=True)
+        try:
+            headers = next(reader, [])
+        except csv.Error:
+            continue
+        width = len(headers)
+        if width <= 1:
+            continue
+        matching, mismatching = 0, 0
+        try:
+            for row in islice(reader, 10):
+                if not row:
+                    continue
+                if len(row) == width:
+                    matching += 1
+                else:
+                    mismatching += 1
+        except csv.Error:
+            mismatching += 1
+        candidates.append(((matching, -mismatching, width, delimiter == ";"), delimiter))
+    return max(candidates)[1] if candidates else ","
+
+
 def table_rows(content: bytes, extension: str, json_key: str = "entries"):
     if extension == "json":
         data = json.loads(content.decode("utf-8-sig"))
@@ -34,9 +61,8 @@ def table_rows(content: bytes, extension: str, json_key: str = "entries"):
         return
     if extension == "csv":
         data = content.decode("utf-8-sig")
-        header = data.partition("\n")[0]
         reader = csv.reader(
-            StringIO(data, newline=""), delimiter=";" if ";" in header else ",", strict=True
+            StringIO(data, newline=""), delimiter=_csv_delimiter(data), strict=True
         )
         index = 1
         try:

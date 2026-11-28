@@ -1,4 +1,30 @@
+import json
+
 from app.domain.shared.errors import InvalidValue
+
+MAX_NESTING_DEPTH = 64
+
+
+def check_nesting(value, field: str = "file", depth: int = 0) -> None:
+    if depth > MAX_NESTING_DEPTH:
+        raise InvalidValue("Слишком глубокая структура JSON", field=field)
+    if isinstance(value, dict):
+        for item in value.values():
+            check_nesting(item, field, depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            check_nesting(item, field, depth + 1)
+
+
+def parse_nested_json(value: str, field: str):
+    try:
+        data = json.loads(value)
+    except RecursionError:
+        raise InvalidValue("Слишком глубокая структура JSON", field=field) from None
+    except ValueError:
+        raise InvalidValue("Ожидается JSON в ячейке", field=field) from None
+    check_nesting(data, field)
+    return data
 
 
 def check_storage_values(value, field: str = "file") -> None:

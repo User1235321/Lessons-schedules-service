@@ -1,4 +1,3 @@
-import json
 from typing import Literal, Self
 from uuid import UUID, uuid4
 
@@ -8,7 +7,7 @@ from app.api.schemas.academic import HourMinute
 from app.api.schemas.files import StoredFileResponse
 from app.api.schemas.schedules import ScheduleValidationResponse, TeacherAssignmentRequest
 from app.api.schemas.table_rows import import_rows
-from app.api.schemas.transfer_values import check_storage_values
+from app.api.schemas.transfer_values import check_nesting, check_storage_values, parse_nested_json
 from app.application.import_export.schedules import ImportIssue, ImportResult
 from app.domain.scheduling.resources import LessonType
 from app.domain.scheduling.schedule import LessonFormat, ScheduleEntry, TeacherAssignment
@@ -64,7 +63,8 @@ def parse_schedule(
         values = {mapping.get(k, k): v for k, v in raw.items() if v not in ("", None)}
         try:
             if isinstance(values.get("teachers"), str):
-                values["teachers"] = json.loads(values["teachers"])
+                values["teachers"] = parse_nested_json(values["teachers"], "teachers")
+            check_nesting(values, "row")
             entry = ImportedEntry.model_validate(values)
             check_storage_values(entry.model_dump())
             entries.append(entry.to_entry())
@@ -75,8 +75,6 @@ def parse_schedule(
             )
         except InvalidValue as error:
             issues.append(ImportIssue(index, error.field, error.message))
-        except json.JSONDecodeError:
-            issues.append(ImportIssue(index, "teachers", "Ожидается JSON-массив преподавателей"))
     if not entries and not issues:
         issues.append(ImportIssue(None, "entries", "В файле нет занятий"))
     return entries, issues

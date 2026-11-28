@@ -1,4 +1,4 @@
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -55,6 +55,20 @@ class SqlStoredFileRepository:
             if violated_constraint(error) in ("pk_stored_files", "uq_stored_files_object_key"):
                 raise AlreadyExists("Файл уже зарегистрирован", file_id=str(file.id)) from error
             raise
+
+    def update_schedule_link(self, file: StoredFile) -> None:
+        self._validate_references(file)
+        updated = self._session.scalar(
+            update(StoredFileRow)
+            .where(
+                StoredFileRow.project_id == file.project_id,
+                StoredFileRow.id == file.id,
+            )
+            .values(schedule_id=file.schedule_id)
+            .returning(StoredFileRow.id)
+        )
+        if updated is None:
+            raise NotFound("Файл не найден", file_id=str(file.id))
 
     def get(self, project_id: ProjectId, file_id: StoredFileId) -> StoredFile | None:
         row = self._session.scalar(

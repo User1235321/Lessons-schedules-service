@@ -2,16 +2,16 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from app.application.auth.access import owned_project
-from app.application.import_export.files import store_and_commit
-from app.application.import_export.ports import ObjectKey, ObjectStorage
+from app.application.import_export.files import SaveUpload, Upload, lock_upload
+from app.application.import_export.ports import ObjectStorage
 from app.application.scheduling.validation_data import load_validation_data
 from app.application.shared.ports import Clock, IdGenerator
 from app.application.shared.uow import UnitOfWork
-from app.domain.files import StoredFile, StoredFileCategory
+from app.domain.files import StoredFile
 from app.domain.scheduling.problem import ScheduleProblem
 from app.domain.scheduling.schedule import Schedule, ScheduleConflict, ScheduleEntry, ScheduleSource
 from app.domain.scheduling.validation import validate_schedule
-from app.domain.shared.ids import ProjectId, ScheduleId, StoredFileId, UserId
+from app.domain.shared.ids import ProjectId, ScheduleId, UserId
 
 
 @dataclass(frozen=True)
@@ -71,13 +71,14 @@ class ImportSchedule:
         content_type: str,
         parse: Callable[[], tuple[list[ScheduleEntry], list[ImportIssue]]],
     ) -> ImportResult:
+        upload = Upload(filename, extension, content, content_type)
+        file = SaveUpload(self.uow, self.storage, self.ids, self.clock).execute(
+            user_id, project_id, upload
+        )
         with self.uow:
-            project = owned_project(self.uow, project_id, user_id)
+            project = owned_project(self.uow, project_id, user_id, for_update=True)
+            lock_upload(self.uow, file)
             entries, errors = parse()
-            now = self.clock.now()
-            file_id = StoredFileId(self.ids.new_id())
-            key = ObjectKey(f"projects/{project_id}/uploads/{file_id}.{extension}")
-            schedule_id = None
             conflicts = []
             if entries:
                 problem = load_validation_data(self.uow, project)
@@ -87,22 +88,12 @@ class ImportSchedule:
                     id=schedule_id,
                     project_id=project_id,
                     source=ScheduleSource.IMPORTED,
-                    created_at=now,
+                    created_at=self.clock.now(),
                     entries=tuple(entries),
                 )
                 conflicts = validate_schedule(schedule, problem)
                 self.uow.schedules.add(schedule)
-            file = StoredFile(
-                id=file_id,
-                project_id=project_id,
-                user_id=user_id,
-                category=StoredFileCategory.UPLOAD,
-                original_name=filename,
-                file_format=extension,
-                size_bytes=len(content),
-                created_at=now,
-                object_key=key,
-                schedule_id=schedule_id,
-            )
-            store_and_commit(self.uow, self.storage, file, content, content_type)
+                file = replace(file, schedule_id=schedule_id)
+                self.uow.files.update_schedule_link(file)
+            self.uow.commit()
         return ImportResult(file, len(entries), errors, conflicts)

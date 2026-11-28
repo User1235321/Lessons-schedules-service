@@ -10,7 +10,7 @@ from app.api.schemas.jobs import ScheduleResponse
 from app.api.schemas.projects import CreateProjectRequest, ProjectResponse
 from app.api.schemas.resource_import import resource_change
 from app.api.schemas.schedule_import import ImportedEntry
-from app.api.schemas.transfer_values import check_storage_values
+from app.api.schemas.transfer_values import check_nesting, check_storage_values
 from app.application.import_export.projects import ArchivedResource, ProjectContents, ProjectRestore
 from app.application.import_export.resources import OPERATIONS
 from app.application.shared.ports import IdGenerator
@@ -175,6 +175,7 @@ def prepare_project(content: bytes, ids: IdGenerator, destination: ProjectId) ->
         resources = []
         for kind in OPERATIONS:
             for number, row in enumerate(getattr(archive, kind), 1):
+                check_nesting(row, kind)
                 old = UUID(str(row["id"]))
                 values = mapping.remap({k: v for k, v in row.items() if k != "id"})
                 resources.append(
@@ -186,6 +187,7 @@ def prepare_project(content: bytes, ids: IdGenerator, destination: ProjectId) ->
         for source in archive.schedules:
             entries = []
             for row in source.entries:
+                check_nesting(row, "entries")
                 check_storage_values(row)
                 entry = ImportedEntry.model_validate(mapping.remap(row, historical=True)).to_entry(
                     ScheduleEntryId(ids.new_id())

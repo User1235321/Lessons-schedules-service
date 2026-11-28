@@ -1,11 +1,10 @@
-import json
-from base64 import b64encode
 from typing import Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
 
 from app.api.schemas import academic, academic_resources
+from app.api.schemas.archive_graph import ArchiveGraph, decode_archive_document
 from app.api.schemas.archive_history import (
     PortableFile,
     PortableJob,
@@ -22,7 +21,6 @@ from app.api.schemas.transfer_values import check_nesting, check_storage_values
 from app.application.import_export.projects import ArchivedResource, ProjectContents, ProjectRestore
 from app.application.import_export.resources import OPERATIONS
 from app.application.shared.ports import IdGenerator
-from app.domain.files import MAX_UPLOAD_BYTES
 from app.domain.scheduling.job import JobStatus
 from app.domain.scheduling.schedule import CriterionScore, Schedule, ScheduleSource
 from app.domain.shared.errors import InvalidValue
@@ -105,28 +103,27 @@ def encode_project(contents: ProjectContents) -> bytes:
             PortableJob(job=x.job, problem=x.problem).model_dump(mode="json")
             for x in contents.jobs
         ],
-        "files": [
-            PortableFile(
-                id=x.file.id,
-                category=x.file.category,
-                original_name=x.file.original_name,
-                file_format=x.file.file_format,
-                size_bytes=x.file.size_bytes,
-                created_at=x.file.created_at,
-                schedule_id=x.file.schedule_id,
-                job_id=x.file.job_id,
-                content=b64encode(x.content).decode("ascii"),
-            ).model_dump(mode="json")
-            for x in contents.files
-        ],
     }
-    content = json.dumps(
-        document, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-    ).encode("utf-8")
-
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise InvalidValue("Архив превышает лимит обратной загрузки 16 МиБ", field="file_format")
-    return content
+    graph = ArchiveGraph()
+    state = graph.add({"type": "state", "data": document})
+    files = []
+    for archived in contents.files:
+        file = archived.file
+        metadata = PortableFile(
+            id=file.id,
+            category=file.category,
+            original_name=file.original_name,
+            file_format=file.file_format,
+            size_bytes=file.size_bytes,
+            created_at=file.created_at,
+            schedule_id=file.schedule_id,
+            job_id=file.job_id,
+            content="",
+        ).model_dump(mode="json", exclude={"content"})
+        object_id = graph.include(archived.read_content(), json_file=file.file_format == "json")
+        files.append(dict(metadata, object_id=object_id))
+    root = graph.add({"type": "manifest", "state": state, "files": files})
+    return graph.serialize(root)
 
 
 _REFERENCES = {
@@ -223,7 +220,8 @@ def prepare_project(
     content: bytes, ids: IdGenerator, destination: ProjectId, user: UserId
 ) -> ProjectRestore:
     try:
-        archive = Archive.model_validate_json(content)
+        document, graph = decode_archive_document(content)
+        archive = Archive.model_validate(document)
         if archive.version == 2 and not {"jobs", "files"} <= archive.model_fields_set:
             raise InvalidValue("В архиве отсутствует история проекта", field="file")
         if archive.version == 1 and (archive.jobs or archive.files):
@@ -291,7 +289,9 @@ def prepare_project(
             if variant in variants:
                 raise InvalidValue("Повторяющийся вариант задания", field="result_index")
             variants.add(variant)
-        files = [restore_file(record, mapping, destination, user) for record in archive.files]
+        files = [
+            restore_file(record, mapping, destination, user, graph) for record in archive.files
+        ]
         return ProjectRestore(
             archive.project.name,
             archive.project.settings_changes(),

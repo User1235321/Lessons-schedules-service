@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from uuid import UUID
 
@@ -24,7 +24,7 @@ from app.domain.academic.stream import Stream
 from app.domain.academic.subject import Subject
 from app.domain.academic.teacher import Teacher
 from app.domain.academic.workload import Workload
-from app.domain.files import MAX_UPLOAD_BYTES, StoredFile, StoredFileCategory
+from app.domain.files import StoredFile, StoredFileCategory
 from app.domain.projects.project import Project
 from app.domain.scheduling.constraints import ExtraConstraintSnapshot
 from app.domain.scheduling.job import Job
@@ -43,7 +43,10 @@ class ArchivedJob:
 @dataclass(frozen=True)
 class ArchivedFile:
     file: StoredFile
-    content: bytes
+    content: bytes | Callable[[], bytes]
+
+    def read_content(self) -> bytes:
+        return self.content if isinstance(self.content, bytes) else self.content()
 
 
 @dataclass
@@ -59,7 +62,7 @@ class ProjectContents:
     criteria: list[OptimizationCriterionSnapshot]
     schedules: list[Schedule]
     jobs: list[ArchivedJob] = field(default_factory=list)
-    files: list[ArchivedFile] = field(default_factory=list)
+    files: Iterable[ArchivedFile] = field(default_factory=list)
 
     @classmethod
     def read(cls, uow: UnitOfWork, project: Project):
@@ -82,16 +85,15 @@ class ProjectContents:
         if any(not job.is_terminal for job in jobs):
             raise Conflict("Завершите активные расчёты перед экспортом проекта")
         self.jobs = [ArchivedJob(job, uow.jobs.get_problem(job.id)) for job in jobs]
-        files = uow.files.list_in_project(self.project.id)
-        if sum(file.size_bytes for file in files) > MAX_UPLOAD_BYTES:
-            raise InvalidValue(
-                "Архив превышает лимит обратной загрузки 16 МиБ", field="file_format"
-            )
+        self.files = self._read_files(uow.files.list_in_project(self.project.id), storage)
+
+    @staticmethod
+    def _read_files(files: list[StoredFile], storage: ObjectStorage) -> Iterable[ArchivedFile]:
         for file in files:
             content = storage.get(ObjectKey(file.object_key))
             if content is None or len(content) != file.size_bytes:
                 raise Conflict("Не удалось восстановить содержимое файла", file_id=str(file.id))
-            self.files.append(ArchivedFile(file, content))
+            yield ArchivedFile(file, content)
 
     def has_data(self) -> bool:
         return any(
@@ -260,5 +262,7 @@ class ImportProject:
             file = archived.file
             key = ObjectKey(file.object_key)
             stored_keys.append(key)
-            self.storage.put(key, archived.content, content_type=CONTENT_TYPES[file.file_format])
+            self.storage.put(
+                key, archived.read_content(), content_type=CONTENT_TYPES[file.file_format]
+            )
             tx.files.add(file)

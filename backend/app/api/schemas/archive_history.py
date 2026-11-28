@@ -1,11 +1,13 @@
 from base64 import b64decode
 from binascii import Error as Base64Error
 from dataclasses import replace
+from functools import partial
 from typing import Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
+from app.api.schemas.archive_graph import ArchiveGraph
 from app.api.schemas.transfer_values import check_nesting, check_storage_values
 from app.application.import_export.projects import ArchivedFile, ArchivedJob
 from app.domain.files import MAX_UPLOAD_BYTES, StoredFile, StoredFileCategory
@@ -168,14 +170,23 @@ def restore_job(record: PortableJob, mapping, destination: ProjectId) -> Archive
 
 
 def restore_file(
-    record: PortableFile, mapping, destination: ProjectId, user: UserId
+    record: PortableFile,
+    mapping,
+    destination: ProjectId,
+    user: UserId,
+    graph: ArchiveGraph | None = None,
 ) -> ArchivedFile:
     check_storage_values(record.original_name, "files.original_name")
-    try:
-        content = b64decode(record.content, validate=True)
-    except (ValueError, Base64Error):
-        raise InvalidValue("Некорректное содержимое файла", field="files.content") from None
-    if len(content) != record.size_bytes:
+    if graph is not None:
+        size = graph.content_size(record.content)
+        content = partial(graph.materialize, record.content)
+    else:
+        try:
+            content = b64decode(record.content, validate=True)
+        except (ValueError, Base64Error):
+            raise InvalidValue("Некорректное содержимое файла", field="files.content") from None
+        size = len(content)
+    if size != record.size_bytes:
         raise InvalidValue("Размер файла не совпадает с содержимым", field="files.size_bytes")
     file_id = StoredFileId(_reference(mapping, "files", record.id))
     folder = "uploads" if record.category is StoredFileCategory.UPLOAD else "exports"

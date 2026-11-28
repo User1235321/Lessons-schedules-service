@@ -1,10 +1,12 @@
 import json
+from base64 import b64encode
 from dataclasses import replace
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import pytest
 
+from app.api.schemas.archive_graph import decode_archive_document
 from app.application.scheduling.validation_data import load_validation_data
 from app.domain.scheduling.job import (
     ExistingScheduleInput,
@@ -31,6 +33,14 @@ def objects(container, monkeypatch):
     storage = MemoryObjects()
     monkeypatch.setattr(container, "object_storage", lambda: storage)
     return storage
+
+
+def archive_document(content):
+    document, graph = decode_archive_document(content)
+    if graph is not None:
+        for file in document["files"]:
+            file["content"] = b64encode(graph.materialize(file["content"])).decode("ascii")
+    return document
 
 
 def upload(api, owner, project, mode, name, content, **fields):
@@ -278,7 +288,7 @@ def test_project_archive_restores_new_ids_references_settings_and_scores(api, co
     assert len(restored["schedule_ids"]) == 3 and sid not in restored["schedule_ids"]
     assert api.get(dst, headers=owner).json()["name"] == "Осень — физика"
     _, roundtrip = export(api, owner, target, scope="PROJECT", file_format="json")
-    a, b = json.loads(content), json.loads(roundtrip)
+    a, b = archive_document(content), archive_document(roundtrip)
     ids = {}
     for kind in (
         "subjects",
@@ -326,7 +336,7 @@ def test_project_archive_restores_new_ids_references_settings_and_scores(api, co
     assert refused["errors"] and refused["imported_count"] == 0
     assert len(api.get(dst + "/groups", headers=owner).json()) == 1
     # Ошибка возникает уже после создания групп, при записи следующего справочника.
-    bad = json.loads(content)
+    bad = archive_document(content)
     bad["subgroups"][0]["student_count"] = 25
     empty = new_project(api, owner, "Пустой после ошибки")
     failed = upload(api, owner, empty, "PROJECT", "ошибка.json", json.dumps(bad)).json()
@@ -571,7 +581,7 @@ def test_invalid_criterion_score_key_returns_import_error(api, objects):
     owner = sign_in(api)
     project = new_project(api, owner)
     _, content = export(api, owner, project, scope="PROJECT", file_format="json")
-    document = json.loads(content)
+    document = archive_document(content)
     document["schedules"].append({
         "id": str(uuid4()), "source": "IMPORTED", "job_id": None,
         "created_at": "2026-01-01T10:00:00Z", "result_index": None,
@@ -629,7 +639,7 @@ def test_legacy_project_archive_is_still_supported(api, objects):
     owner = sign_in(api)
     source = new_project(api, owner)
     _, content = export(api, owner, source, scope="PROJECT", file_format="json")
-    document = json.loads(content)
+    document = archive_document(content)
     document["version"] = 1
     del document["jobs"]
     del document["files"]
@@ -723,3 +733,52 @@ def test_project_archive_restores_job_input_and_diagnostics_for_new_owner(api, c
     assert copied["schedule_id"] == result["schedule_ids"][0]
     assert api.get("/files/" + copied["id"], headers=recipient).content == original
     assert api.get("/files/" + copied["id"], headers=owner).status_code == 404
+
+
+def test_repeated_project_exports_share_content_and_restore_every_file(api, objects):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    original = json.dumps([{"name": "Математика" + "а" * 100, "student_count": 2}]).encode()
+    uploaded = upload(
+        api, owner, project, "RESOURCE", "данные.json", original, resource="groups"
+    ).json()
+    assert uploaded["errors"] == []
+    history = []
+    for _ in range(30):
+        file, content = export(api, owner, project, scope="PROJECT", file_format="json")
+        history.append((file, content))
+    last = history[-1][1]
+    document = json.loads(last)
+    assert document["version"] == 3
+    nodes = list(document["objects"].values())
+    assert sum(node["type"] == "state" for node in nodes) == 1
+    assert sum(node["type"] == "blob" for node in nodes) == 1
+    assert sum(node["type"] == "manifest" for node in nodes) == 30
+    assert len(last) < 1024 * 1024
+    target = new_project(api, owner)
+    restored = upload(api, owner, target, "PROJECT", "архив.json", last).json()
+    assert restored["errors"] == [], restored
+    files = api.get(f"/projects/{target}/files", headers=owner).json()
+    exports = [file for file in files if file["category"] == "EXPORT"]
+    assert len(exports) == 29
+    recovered = {
+        api.get("/files/" + file["id"], headers=owner).content for file in exports
+    }
+    assert recovered == {content for _, content in history[:-1]}
+    copied = next(file for file in files if file["original_name"] == "данные.json")
+    assert api.get("/files/" + copied["id"], headers=owner).content == original
+    _, again = export(api, owner, target, scope="PROJECT", file_format="json")
+    assert len(again) < 2 * len(last)
+
+
+def test_archive_object_checksum_failure_preserves_original(api, objects):
+    owner = sign_in(api)
+    source = new_project(api, owner)
+    _, content = export(api, owner, source, scope="PROJECT", file_format="json")
+    document = json.loads(content)
+    document["objects"][document["root"]]["files"].append({"object_id": "missing"})
+    target = new_project(api, owner)
+    corrupt = json.dumps(document).encode()
+    result = upload(api, owner, target, "PROJECT", "архив.json", corrupt).json()
+    assert result["imported_count"] == 0 and result["errors"][0]["field"] == "file"
+    assert api.get("/files/" + result["file"]["id"], headers=owner).content == corrupt

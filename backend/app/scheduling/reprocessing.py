@@ -189,10 +189,15 @@ class ExistingScheduleSolver:
         linked = []
         for entry in source.schedule.entries:
             check_cancelled(control)
-            workload = resolve_workload(entry, problem)
+            workload = (
+                resolve_workload(entry, problem)
+                if source.schedule.source is ScheduleSource.IMPORTED
+                else workloads.get(entry.workload_id)
+            )
             if workload is None:
                 return _infeasible(
-                    "Для занятия не найдена однозначная учебная нагрузка с данными для расчёта"
+                    f"Для занятия {entry.id} не найдена однозначная учебная нагрузка "
+                    "с данными для расчёта. Уточните данные занятия или идентификатор нагрузки."
                 )
             linked.append(workload.id)
         counts = Counter(linked)

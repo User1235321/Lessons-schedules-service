@@ -22,9 +22,10 @@ from app.domain.scheduling.schedule import (
     Schedule,
     ScheduleConflict,
     ScheduleEntry,
+    ScheduleSource,
     TeacherAssignment,
 )
-from app.domain.scheduling.validation import validate_schedule
+from app.domain.scheduling.validation import resolve_workload, validate_schedule
 from app.domain.shared.errors import InvalidValue, NotFound
 from app.domain.shared.ids import JobId, ProjectId, ScheduleEntryId, ScheduleId, UserId
 from app.domain.shared.week import Weekday
@@ -181,6 +182,10 @@ class UpdateScheduleEntry:
             project = owned_project(self.uow, schedule.project_id, user_id)
             problem = load_validation_data(self.uow, project)
             edited = _updated_entry(entry, changes, problem)
+            if schedule.source is ScheduleSource.IMPORTED and entry.workload_id is None:
+                workload = resolve_workload(entry, problem) or resolve_workload(edited, problem)
+                if workload is not None:
+                    edited = replace(edited, workload_id=workload.id)
             updated = replace(
                 schedule,
                 entries=tuple(edited if item.id == entry.id else item for item in schedule.entries),

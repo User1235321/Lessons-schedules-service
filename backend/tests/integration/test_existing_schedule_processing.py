@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from unittest.mock import Mock
 from uuid import UUID, uuid4
 
@@ -38,6 +39,169 @@ def storage(monkeypatch, container):
     client = Mock()
     monkeypatch.setattr(container, "object_storage", lambda: client)
     return client
+
+
+def test_import_ambiguous_workload_and_explicit_id(api, storage):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    base = f"/projects/{project}"
+    group = created(api, base + "/groups", owner, {"name": "П-101", "student_count": 20})
+    subject = created(api, base + "/subjects", owner, {"name": "Физика"})
+    common = {
+        "subject_id": subject["id"],
+        "group_id": group["id"],
+        "lesson_type": "LECTURE",
+        "occurrences_per_cycle": 1,
+        "required_teacher_count": 1,
+    }
+    onsite = created(api, base + "/workloads", owner, {**common, "lesson_format": "ONSITE"})
+    remote = created(api, base + "/workloads", owner, {**common, "lesson_format": "REMOTE"})
+    original = dict(
+        lesson(9), subject_name=subject["name"], participant_label=group["name"],
+        lesson_type="LECTURE", teachers=[],
+    )
+
+    response = upload(api, owner, project, [original])
+    assert response.status_code == 200, response.text
+    result = response.json()
+    (conflict,) = result["validation"]["conflicts"]
+    assert conflict["code"] == "WORKLOAD_AMBIGUOUS"
+    assert set(conflict["details"]["workload_ids"]) == {onsite["id"], remote["id"]}
+    path = "/schedules/" + result["schedule_ids"][0]
+    (saved,) = api.get(path, headers=owner).json()["entries"]
+    assert saved["workload_id"] is None
+    assert api.post(path + "/validate", headers=owner).json() == result["validation"]
+
+    linked = dict(original, workload_id=onsite["id"], lesson_format="ONSITE")
+    response = upload(api, owner, project, [linked])
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["errors"] == []
+    path = "/schedules/" + result["schedule_ids"][0]
+    (saved,) = api.get(path, headers=owner).json()["entries"]
+    assert saved["workload_id"] == onsite["id"]
+    edited = api.patch(
+        f"{path}/entries/{saved['id']}", headers=owner, json={"lesson_format": "REMOTE"},
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["entry"]["workload_id"] == onsite["id"]
+    assert not any(
+        item["code"] in {"WORKLOAD_AMBIGUOUS", "WORKLOAD_ID_MISMATCH"}
+        for item in edited.json()["conflicts"]
+    )
+
+    incompatible = dict(linked, lesson_type="PRACTICE")
+    response = upload(api, owner, project, [incompatible])
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["imported_count"] == 1
+    (issue,) = result["errors"]
+    assert issue["field"] == "workload_id"
+    path = "/schedules/" + result["schedule_ids"][0]
+    (saved,) = api.get(path, headers=owner).json()["entries"]
+    assert saved["workload_id"] is None
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("competing", [False, True])
+def test_imported_workload_link_survives_format_edit(
+    api, container, storage, monkeypatch, migrated_engine, legacy, competing,
+):
+    state = Mock()
+    state.is_cancel_requested.return_value = False
+    state.get_progress.return_value = None
+    monkeypatch.setattr(container, "job_state", lambda: state)
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    base = f"/projects/{project}"
+    group = created(api, base + "/groups", owner, {"name": "П-101", "student_count": 20})
+    subject = created(api, base + "/subjects", owner, {"name": "Физика"})
+    capability = {"subject_id": subject["id"], "lesson_type": "LECTURE"}
+    teacher = created(api, base + "/teachers", owner, {
+        "full_name": "Преподаватель",
+        "capabilities": [capability],
+        "availability": [{"week": "ANY", "day": "MONDAY", "start": "09:00", "end": "14:00"}],
+    })
+    room = created(api, base + "/rooms", owner, {
+        "name": "101",
+        "room_type": "LECTURE",
+        "capacity": 30,
+        "availability": [
+            {"week": "ANY", "weekday": "MONDAY", "start_time": "09:00", "end_time": "14:00"}
+        ],
+    })
+    common = {
+        **capability,
+        "group_id": group["id"],
+        "occurrences_per_cycle": 1,
+        "required_teacher_count": 1,
+    }
+    remote = created(api, base + "/workloads", owner, {**common, "lesson_format": "REMOTE"})
+    original = dict(
+        lesson(9), subject_name=subject["name"], participant_label=group["name"],
+        lesson_type="LECTURE", lesson_format="REMOTE",
+        teachers=[{"teacher_id": teacher["id"], "display_name": teacher["full_name"]}],
+    )
+    rows = [original]
+    if competing:
+        onsite = created(api, base + "/workloads", owner, {**common, "lesson_format": "ONSITE"})
+        rows.append(dict(
+            original, start_time="11:00", end_time="12:40",
+            lesson_format="ONSITE", room_id=room["id"], room_name=room["name"],
+        ))
+    response = upload(api, owner, project, rows)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["errors"] == []
+    assert result["validation"]["status"] == "valid"
+    schedule_id = UUID(result["schedule_ids"][0])
+    path = f"/schedules/{schedule_id}"
+    entries = api.get(path, headers=owner).json()["entries"]
+    first = entries[0]
+    assert first["workload_id"] == remote["id"]
+    if competing:
+        assert entries[1]["workload_id"] == onsite["id"]
+
+    if legacy:
+        with container.uow() as uow:
+            saved = uow.schedules.get(UUID(project), schedule_id)
+            assert saved is not None
+            uow.schedules.save(replace(
+                saved, entries=(replace(saved.entries[0], workload_id=None), *saved.entries[1:]),
+            ))
+            uow.commit()
+        assert api.get(path, headers=owner).json()["entries"][0]["workload_id"] is None
+
+    edited = api.patch(
+        f"{path}/entries/{first['id']}", headers=owner,
+        json={"lesson_format": "ONSITE", "room_id": room["id"]},
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["entry"]["lesson_format"] == "ONSITE"
+    assert edited.json()["entry"]["workload_id"] == remote["id"]
+    assert edited.json()["conflicts"] == []
+    persisted = api.get(path, headers=owner).json()["entries"][0]
+    assert persisted["workload_id"] == remote["id"]
+    assert persisted["lesson_format"] == "ONSITE"
+    assert api.post(path + "/validate", headers=owner).json()["status"] == "valid"
+
+    queued = api.post(path + "/reoptimize", headers=owner, json={"mode": "MIN_CHANGES"})
+    assert queued.status_code == 202, queued.text
+    job_id = UUID(queued.json()["job_id"])
+    with container.uow() as uow:
+        job = uow.jobs.get(UUID(project), job_id)
+        assert job is not None and job.existing is not None
+        assert job.existing.schedule.entries[0].workload_id == UUID(remote["id"])
+        message = uow.job_outbox.get_pending_for_update()
+        assert message is not None
+    worker = container.process_job()
+    worker.lock = PostgresJobExecutionLock(migrated_engine)
+    assert worker.execute(message)
+    (variant,) = api.get(f"/generation-jobs/{job_id}/schedules", headers=owner).json()
+    assert variant["entries"][0]["workload_id"] == remote["id"]
+    assert variant["entries"][0]["lesson_format"] == "ONSITE"
+    if competing:
+        assert variant["entries"][1]["workload_id"] == onsite["id"]
 
 
 def test_import_and_validation_report_incomplete_subgroup_split(api, storage):

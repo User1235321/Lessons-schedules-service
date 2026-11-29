@@ -27,6 +27,8 @@ export const paths = {
   projects: "/projects",
   project: (projectId) => `/projects/${projectId}`,
   projectSection: (projectId, section) => `/projects/${projectId}/${section}`,
+  restoreProject: (projectId) => `/projects/${projectId}/files?restore=1`,
+  exportSchedule: (projectId, scheduleId) => `/projects/${projectId}/files?exportSchedule=${encodeURIComponent(scheduleId)}`,
   schedule: (projectId, scheduleId) =>
     `/projects/${projectId}/schedules/${scheduleId}`,
   scheduleEdit: (projectId, scheduleId) =>

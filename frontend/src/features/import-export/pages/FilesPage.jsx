@@ -11,7 +11,7 @@ export default function FilesPage() {
   const { projectId } = useParams();
   const { updateProject } = useOutletContext();
   const [params] = useSearchParams();
-  const [tab, setTab] = useState("import");
+  const [tab, setTab] = useState(params.has("exportSchedule") ? "export" : "import");
   const [busy, setBusy] = useState(false);
   const [refreshError, setRefreshError] = useState(null);
 
@@ -38,7 +38,8 @@ export default function FilesPage() {
       {tab === "import" && <ScheduleImportForm key={projectId} projectId={projectId}
         initialMode={params.get("restore") === "1" ? "PROJECT" : "SCHEDULE"} onImported={refreshProject}
         onBusyChange={setBusy} />}
-      {tab === "export" && <ExportForm key={projectId} projectId={projectId} onBusyChange={setBusy} />}
+      {tab === "export" && <ExportForm key={projectId} projectId={projectId} onBusyChange={setBusy}
+        initialScheduleId={params.get("exportSchedule") ?? ""} />}
       {tab === "history" && <FileHistory key={projectId} projectId={projectId} onBusyChange={setBusy} />}
     </Stack>
   );

@@ -51,6 +51,29 @@ describe("Импорт ресурсов и восстановление", () => 
     expect(JSON.parse(body.get("mapping"))).toEqual({ name: "name" });
   });
 
+  it("позволяет выполнить импорт с системными полями после ошибки предпросмотра", async () => {
+    const { user, fetchMock } = mockRoute((path) => {
+      if (path.endsWith("/imports/preview")) {
+        return Promise.resolve(Response.json({
+          code: "INVALID_VALUE", message: "Некорректный файл", details: { field: "file" }
+        }, { status: 422 }));
+      }
+      if (path.endsWith("/imports")) {
+        return Promise.resolve(Response.json({
+          imported_count: 0, schedule_ids: [], errors: [{ field: "file", message: "Ошибка разбора файла" }]
+        }));
+      }
+    });
+    await select(user, "Тип импорта", "Ресурсы");
+    await user.upload(await screen.findByLabelText("Файл импорта"), new File(["{"], "data.json"));
+    await user.click(screen.getByRole("button", { name: "Получить колонки файла" }));
+    expect(await screen.findByText("Некорректный файл")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Импортировать ресурсы" }));
+    expect(await screen.findByText(/Ошибка разбора файла/)).toBeTruthy();
+    const body = fetchMock.mock.calls.find(([path]) => path.endsWith("/imports"))[1].body;
+    expect(body.get("mapping")).toBeNull();
+  });
+
   it("восстанавливает JSON-архив после подтверждения", async () => {
     const { user, fetchMock } = mockRoute((path) => {
       if (path.endsWith("/imports")) {

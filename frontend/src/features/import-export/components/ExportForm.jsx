@@ -9,10 +9,10 @@ import { scheduleLabel, useProjectSchedules } from "../../schedule-viewer/usePro
 
 const formats = ["json", "csv", "xlsx", "ods"];
 
-export default function ExportForm({ projectId, onBusyChange }) {
+export default function ExportForm({ projectId, onBusyChange, initialScheduleId = "" }) {
   const [scope, setScope] = useState("SCHEDULE");
   const [format, setFormat] = useState("json");
-  const [scheduleId, setScheduleId] = useState("");
+  const [scheduleId, setScheduleId] = useState(initialScheduleId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [file, setFile] = useState(null);

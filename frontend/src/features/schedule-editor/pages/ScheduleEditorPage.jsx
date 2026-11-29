@@ -83,7 +83,10 @@ function Editor({ projectId, scheduleId }) {
     <Stack spacing={2} sx={{ py: 2 }}>
       <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", gap: 2, flexWrap: "wrap" }}>
         <Typography component="h2" variant="h5">Редактирование расписания</Typography>
-        <Button component={RouterLink} to={paths.schedule(projectId, scheduleId)}>Вернуться к просмотру</Button>
+        <Stack direction="row" spacing={1}>
+          <Button component={RouterLink} to={paths.exportSchedule(projectId, scheduleId)}>Экспорт</Button>
+          <Button component={RouterLink} to={paths.schedule(projectId, scheduleId)}>Вернуться к просмотру</Button>
+        </Stack>
       </Stack>
       {loadError ? (
         <ErrorState title="Не удалось открыть редактор" message={loadError.message} onRetry={() => setAttempt((n) => n + 1)} />

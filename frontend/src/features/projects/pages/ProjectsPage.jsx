@@ -111,7 +111,7 @@ export default function ProjectsPage() {
         onClose={() => setCreating(false)}
         // Новый проект сразу открывается: дальше пользователь заполняет его данные
         onCreated={(project) => navigate(restoring
-          ? `${paths.projectSection(project.id, "files")}?restore=1`
+          ? paths.restoreProject(project.id)
           : paths.project(project.id))}
       />
       <DeleteProjectDialog

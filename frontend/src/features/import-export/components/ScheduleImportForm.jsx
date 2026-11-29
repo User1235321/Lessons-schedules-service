@@ -77,8 +77,8 @@ export default function ScheduleImportForm({ projectId, onImported, onBusyChange
         if (!confirmed) throw new Error("Подтвердите восстановление в пустой проект.");
         response = await importProject(projectId, file);
       } else if (mode === "RESOURCE") {
-        if (!preview) throw new Error("Сначала получите колонки файла.");
-        response = await importResources(projectId, file, resource, createResourceMapping(columns));
+        const mapping = preview ? createResourceMapping(columns) : {};
+        response = await importResources(projectId, file, resource, mapping);
       } else {
         const mapping = customMapping ? createScheduleMapping(columns) : {};
         response = await importSchedule(projectId, file, mapping);
@@ -126,6 +126,12 @@ export default function ScheduleImportForm({ projectId, onImported, onBusyChange
       )}
       {showMapping && <ColumnMapping mode={mode} preview={preview} columns={columns} disabled={Boolean(busy)}
         onChange={(field, column) => setColumns((current) => ({ ...current, [field]: column }))} />}
+      {mode === "RESOURCE" && !preview && (
+        <Typography color="text.secondary" variant="body2">
+          Можно импортировать файл с именами полей системы без предпросмотра. Для выбора полей и сопоставления получите колонки файла.
+          При ошибке разбора исходный файл остаётся в истории после попытки импорта.
+        </Typography>
+      )}
       {mode === "SCHEDULE" && !customMapping && (
         <Typography color="text.secondary" variant="body2">
           Без сопоставления используются имена полей системы: {scheduleFields.map(([field]) => field).join(", ")}.
@@ -135,7 +141,7 @@ export default function ScheduleImportForm({ projectId, onImported, onBusyChange
         onChange={(event) => setConfirmed(event.target.checked)} />} label="Подтверждаю восстановление в пустой проект" />}
       {error && <Alert severity="error">{error}</Alert>}
       <Box><Button type="submit" variant="contained" disabled={!file || Boolean(busy)
-        || (mode === "RESOURCE" && !preview) || (mode === "PROJECT" && !confirmed)}>
+        || (mode === "PROJECT" && !confirmed)}>
         {busy === "import" ? "Загрузка…" : labels[mode]}
       </Button></Box>
       {result && <ImportResult result={result} projectId={projectId} mode={mode} />}

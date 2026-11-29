@@ -26,7 +26,7 @@ from app.domain.scheduling.schedule import (
 )
 from app.domain.scheduling.validation import validate_schedule
 from app.domain.shared.errors import InvalidValue, NotFound
-from app.domain.shared.ids import JobId, ScheduleEntryId, ScheduleId, UserId
+from app.domain.shared.ids import JobId, ProjectId, ScheduleEntryId, ScheduleId, UserId
 from app.domain.shared.week import Weekday
 
 
@@ -87,6 +87,16 @@ def _updated_entry(
             )
         changes["teachers"] = tuple(assignments)
     return replace(entry, **changes)
+
+
+@dataclass(frozen=True)
+class ListSchedules:
+    uow: UnitOfWork
+
+    def execute(self, user_id: UserId, project_id: ProjectId) -> list[Schedule]:
+        with self.uow:
+            owned_project(self.uow, project_id, user_id)
+            return self.uow.schedules.list_in_project(project_id)
 
 
 @dataclass(frozen=True)

@@ -74,6 +74,7 @@ from app.application.projects.use_cases import (
 )
 from app.application.scheduling.schedules import (
     GetSchedule,
+    ListSchedules,
     QueueScheduleProcessing,
     UpdateScheduleEntry,
     ValidateSchedule,
@@ -192,6 +193,8 @@ class UseCases(Protocol):
     def get_generation_job(self) -> GetGenerationJob: ...
 
     def get_generation_schedules(self) -> GetGenerationSchedules: ...
+
+    def list_schedules(self) -> ListSchedules: ...
 
     def get_schedule(self) -> GetSchedule: ...
 

@@ -3,6 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter
 
 from app.api.deps import CurrentUserDep, UseCasesDep
+from app.api.schemas.jobs import ScheduleResponse
 from app.api.schemas.projects import CreateProjectRequest, ProjectResponse, UpdateProjectRequest
 from app.domain.shared.ids import ProjectId
 
@@ -42,3 +43,11 @@ def update_project(
 @router.delete("/{project_id}", status_code=204)
 def delete_project(project_id: UUID, user_id: CurrentUserDep, use_cases: UseCasesDep) -> None:
     use_cases.delete_project().execute(user_id, ProjectId(project_id))
+
+
+@router.get("/{project_id}/schedules")
+def list_schedules(
+    project_id: UUID, user_id: CurrentUserDep, use_cases: UseCasesDep
+) -> list[ScheduleResponse]:
+    schedules = use_cases.list_schedules().execute(user_id, ProjectId(project_id))
+    return [ScheduleResponse.of(schedule) for schedule in schedules]

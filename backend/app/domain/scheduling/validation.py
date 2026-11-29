@@ -231,6 +231,86 @@ def _subject_id(placement: _Placement, subjects: dict[str, set[UUID]]) -> UUID |
     return identifier if isinstance(identifier, UUID) else None
 
 
+def _disjoint_teacher_sets(choices: frozenset[frozenset[UUID]]) -> int:
+    used: set[UUID] = set()
+    count = 0
+    for candidates in sorted(choices, key=len):
+        if used.isdisjoint(candidates):
+            used.update(candidates)
+            count += 1
+    return count
+
+
+def _minimum_teacher_count(choices: tuple[frozenset[UUID], ...]) -> int:
+    remaining = frozenset(choices)
+    best = len(remaining)
+    pending = [(remaining, 0)]
+    visited: dict[frozenset[frozenset[UUID]], int] = {}
+    while pending:
+        remaining, count = pending.pop()
+        if not remaining:
+            best = min(best, count)
+            continue
+        if count + _disjoint_teacher_sets(remaining) >= best:
+            continue
+        if visited.get(remaining, best) <= count:
+            continue
+        visited[remaining] = count
+        pivot = min(remaining, key=len)
+        frequency = Counter(teacher for candidates in remaining for teacher in candidates)
+        for teacher in sorted(pivot, key=frequency.__getitem__):
+            pending.append((
+                frozenset(candidates for candidates in remaining if teacher not in candidates),
+                count + 1,
+            ))
+    return best
+
+
+def _augment_teacher_matching(
+    index: int,
+    choices: tuple[frozenset[UUID], ...],
+    owners: dict[UUID, int],
+    assigned: dict[int, UUID],
+) -> bool:
+    pending = [index]
+    parents: dict[UUID, int] = {}
+    while pending:
+        current = pending.pop()
+        for teacher in choices[current]:
+            if teacher in parents:
+                continue
+            parents[teacher] = current
+            if teacher in owners:
+                pending.append(owners[teacher])
+                continue
+            while teacher is not None:
+                current = parents[teacher]
+                previous = assigned.get(current)
+                owners[teacher] = current
+                assigned[current] = teacher
+                teacher = previous
+            return True
+    return False
+
+
+def _maximum_teacher_count(choices: tuple[frozenset[UUID], ...]) -> int:
+    owners: dict[UUID, int] = {}
+    assigned: dict[int, UUID] = {}
+    for index in range(len(choices)):
+        _augment_teacher_matching(index, choices, owners, assigned)
+    return len(assigned)
+
+
+def _teacher_count_bounds(
+    known: set[UUID | str], choices: tuple[frozenset[UUID], ...], unknown: int
+) -> tuple[int, int]:
+    minimum_choices = tuple(candidates for candidates in choices if candidates.isdisjoint(known))
+    maximum_choices = tuple(candidates.difference(known) for candidates in choices)
+    minimum = len(known) + _minimum_teacher_count(minimum_choices)
+    maximum = len(known) + _maximum_teacher_count(maximum_choices) + unknown
+    return max(minimum, int(unknown > 0)), maximum
+
+
 def _teacher_count_conflicts(
     entry: ScheduleEntry,
     required: int | None,
@@ -246,26 +326,25 @@ def _teacher_count_conflicts(
         )
     if required is None or not (generated or entry.teachers):
         return
-    possible = set(known)
-    unknown = 0
-    for assignment, identity in zip(entry.teachers, identities, strict=True):
-        if identity is not None:
-            continue
-        matches = teacher_names.get(teacher_label(assignment.display_name), set())
-        if matches:
-            possible.update(matches)
-        else:
-            unknown += 1
-    actual = len(known)
-    maximum = actual if generated else min(actual + unresolved, len(possible) + unknown)
-    if not actual <= required <= maximum:
+    minimum = maximum = len(known)
+    if unresolved and not generated:
+        choices = tuple(
+            frozenset(teacher_names.get(teacher_label(assignment.display_name), ()))
+            for assignment, identity in zip(entry.teachers, identities, strict=True)
+            if identity is None
+        )
+        minimum, maximum = _teacher_count_bounds(
+            known, tuple(candidates for candidates in choices if candidates),
+            sum(not candidates for candidates in choices),
+        )
+    if not minimum <= required <= maximum:
         yield _conflict(
             "TEACHER_COUNT",
             "Количество преподавателей не соответствует типу занятия или нагрузке",
             entry,
             expected=required,
-            actual=actual,
-            **({"possible_max": maximum} if maximum != actual else {}),
+            actual=minimum,
+            **({"possible_max": maximum} if maximum != minimum else {}),
         )
 
 

@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import UTC, datetime, time
+from itertools import product
 from uuid import UUID
 
 import pytest
@@ -42,7 +43,7 @@ from app.domain.scheduling.schedule import (
     ScheduleSource,
     TeacherAssignment,
 )
-from app.domain.scheduling.validation import validate_schedule
+from app.domain.scheduling.validation import _teacher_count_bounds, validate_schedule
 from app.domain.shared.ids import JobId, ProjectId, ScheduleEntryId, ScheduleId
 from app.domain.shared.week import Weekday
 
@@ -334,3 +335,129 @@ def test_each_extra_constraint_reports_its_reason_and_scope(
     assert FIRST in extra[0].entry_ids
     assert extra[0].message
     assert extra[0].details["constraint_id"] == str(identifier)
+
+
+@pytest.mark.parametrize(
+    ("known", "choices", "unknown", "expected"),
+    [
+        ((), ((1, 2), (3, 4)), 0, (2, 2)),
+        ((), ((1, 2), (1, 2)), 0, (1, 2)),
+        ((1,), ((1, 2),), 0, (1, 2)),
+        ((1,), ((1,),), 0, (1, 1)),
+        ((1, 2), (), 0, (2, 2)),
+        ((), ((1, 2), (1, 2), (1, 2), (3, 4, 5)), 0, (2, 3)),
+        ((), ((1, 2), (2, 3), (1, 3)), 0, (2, 3)),
+        ((), ((1, 2), (2, 3), (3, 4), (1, 4)), 0, (2, 4)),
+        ((), ((1, 2), (1, 2), (1, 2), (1, 3, 4, 5)), 0, (1, 3)),
+        ((1,), ((1, 2), (2, 3)), 1, (2, 4)),
+        ((), (), 2, (1, 2)),
+        ((1,), (), 1, (1, 2)),
+    ],
+)
+def test_teacher_count_bounds(known, choices, unknown, expected):
+    known_ids = {UUID(int=value) for value in known}
+    candidates = tuple(frozenset(UUID(int=value) for value in group) for group in choices)
+
+    assert _teacher_count_bounds(known_ids, candidates, unknown) == expected
+    assert _teacher_count_bounds(known_ids, candidates[::-1], unknown) == expected
+
+
+def test_teacher_count_bounds_match_exhaustive_assignments():
+    ids = tuple(UUID(int=value) for value in (1, 2, 3))
+    subsets = tuple(
+        frozenset(identifier for index, identifier in enumerate(ids) if mask & (1 << index))
+        for mask in range(1, 8)
+    )
+    for choices in product(subsets, repeat=3):
+        for known in (set(), {ids[0]}):
+            counts = [len(known.union(assignment)) for assignment in product(*choices)]
+            assert _teacher_count_bounds(known, choices, 0) == (min(counts), max(counts))
+
+
+def imported_schedule(*entries: ScheduleEntry) -> Schedule:
+    return replace(schedule(*entries), source=ScheduleSource.IMPORTED, job_id=None)
+
+
+def test_disjoint_ambiguous_teachers_violate_lecture_count(problem: ScheduleProblem) -> None:
+    teachers = tuple(
+        TeacherSnapshot(
+            UUID(int=identifier), name, (TeachingCapability(SUBJECT, "LECTURE"),),
+            (WeeklyWindow("ANY", MONDAY, time(9), time(10)),),
+        )
+        for identifier, name in ((11, "Иванов"), (12, "Иванов"), (13, "Петров"), (14, "Петров"))
+    )
+    data = replace(problem, teachers=teachers)
+    original = lesson(teachers=(TeacherAssignment("Иванов"), TeacherAssignment("Петров")))
+
+    conflicts = validate_schedule(imported_schedule(original), data)
+
+    (count,) = [conflict for conflict in conflicts if conflict.code == "TEACHER_COUNT"]
+    assert count.details == {"expected": 1, "actual": 2}
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_duplicate_teacher_assignments_are_counted_once(problem: ScheduleProblem, linked: bool):
+    teacher = TeacherSnapshot(
+        TEACHER, "Иванов", (TeachingCapability(SUBJECT, "LAB"),),
+        (WeeklyWindow("ANY", MONDAY, time(9), time(10)),),
+    )
+    first = replace(problem.workloads[0], lesson_type="LAB", required_teacher_count=2)
+    data = replace(problem, teachers=(teacher,), workloads=(first,))
+    assignments = (
+        TeacherAssignment("Иванов", TEACHER if linked else None),
+        TeacherAssignment("  ИВАНОВ  "),
+    )
+    original = lesson(teachers=assignments)
+    conflicts = validate_schedule(imported_schedule(original), data)
+
+    assert "TEACHER_DUPLICATE" in {conflict.code for conflict in conflicts}
+    (count,) = [conflict for conflict in conflicts if conflict.code == "TEACHER_COUNT"]
+    assert count.details == {"expected": 2, "actual": 1}
+
+
+def test_namesakes_with_distinct_ids_count_as_distinct_teachers(problem: ScheduleProblem):
+    teachers = tuple(
+        TeacherSnapshot(
+            identifier, "Иванов", (TeachingCapability(SUBJECT, "LAB"),),
+            (WeeklyWindow("ANY", MONDAY, time(9), time(10)),),
+        )
+        for identifier in (TEACHER, UUID(int=11))
+    )
+    first = replace(problem.workloads[0], lesson_type="LAB", required_teacher_count=2)
+    data = replace(problem, teachers=teachers, workloads=(first,))
+    original = lesson(teachers=tuple(TeacherAssignment(item.full_name, item.id) for item in teachers))
+
+    assert not validate_schedule(imported_schedule(original), data)
+
+
+@pytest.mark.parametrize(("namesake", "expected_overlap"), [(False, True), (True, False)])
+def test_teacher_overlap_requires_unambiguous_identity(
+    problem: ScheduleProblem, namesake: bool, expected_overlap: bool
+):
+    assigned = TeacherSnapshot(
+        TEACHER, "Иванов", (TeachingCapability(SUBJECT, "LECTURE"),),
+        (WeeklyWindow("ANY", MONDAY, time(9), time(10)),),
+    )
+    teachers = (assigned, replace(assigned, id=UUID(int=11))) if namesake else (assigned,)
+    data = replace(problem, teachers=teachers)
+    existing = imported_schedule(
+        lesson(teachers=(TeacherAssignment("Иванов", TEACHER),)),
+        lesson(SECOND, teachers=(TeacherAssignment("  ИВАНОВ  "),)),
+    )
+
+    conflicts = validate_schedule(existing, data)
+
+    assert any(conflict.code == "TEACHER_OVERLAP" for conflict in conflicts) is expected_overlap
+    assert not any(conflict.code == "TEACHER_COUNT" for conflict in conflicts)
+
+
+def test_unlinked_text_duplicates_without_teacher_directory(problem: ScheduleProblem):
+    first = replace(problem.workloads[0], lesson_type="LAB", required_teacher_count=2)
+    data = replace(problem, workloads=(first,))
+    original = lesson(teachers=(TeacherAssignment("Иванов"), TeacherAssignment("  ИВАНОВ ")))
+
+    conflicts = validate_schedule(imported_schedule(original), data)
+
+    assert "TEACHER_DUPLICATE" in {conflict.code for conflict in conflicts}
+    (count,) = [conflict for conflict in conflicts if conflict.code == "TEACHER_COUNT"]
+    assert count.details == {"expected": 2, "actual": 1}

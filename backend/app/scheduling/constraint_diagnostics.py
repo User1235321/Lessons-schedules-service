@@ -7,7 +7,7 @@ from app.domain.scheduling.schedule import ScheduleEntry
 from app.domain.scheduling.solver import SolverControl, SolverDiagnostic
 from app.domain.shared.ids import ScheduleEntryId
 from app.domain.shared.week import Weekday
-from app.scheduling.candidates import LessonRequirements, check_cancelled, iter_placements
+from app.scheduling.candidates import LessonRequirements, check_cancelled, iter_placement_domains
 
 
 def _candidate_entries(
@@ -16,7 +16,10 @@ def _candidate_entries(
     control: SolverControl,
 ) -> tuple[ScheduleEntry, ...]:
     entries: dict[tuple[str, Weekday, object, object], ScheduleEntry] = {}
-    for placement in iter_placements(requirement, problem.settings, control):
+    for domain in iter_placement_domains(requirement, problem.settings, control):
+        placement = domain.placement(
+            domain.teachers[:requirement.workload.required_teacher_count], domain.rooms[0]
+        )
         position = (
             placement.week,
             placement.weekday,

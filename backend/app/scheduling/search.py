@@ -1,6 +1,6 @@
 from collections import defaultdict
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from uuid import UUID
 
 from app.domain.projects.settings import ProjectSettings
@@ -19,9 +19,11 @@ from app.domain.shared.week import Weekday
 from app.scheduling.candidates import (
     LessonRequirements,
     Placement,
+    PlacementDomain,
     check_cancelled,
     iter_placements,
 )
+from app.scheduling.optimization import PlacementRanking
 
 ResourceKey = tuple[UUID, str, Weekday]
 
@@ -74,6 +76,27 @@ class ResourceOccupancy:
                 return False
         return True
 
+    def restrict(
+        self, domain: PlacementDomain, control: SolverControl
+    ) -> PlacementDomain | None:
+        if not self.can_place(domain.placement((), None)):
+            return None
+        teachers = []
+        for teacher in domain.teachers:
+            check_cancelled(control)
+            if self.can_place(domain.placement((teacher,), None)):
+                teachers.append(teacher)
+        if len(teachers) < domain.requirements.workload.required_teacher_count:
+            return None
+        rooms = []
+        for room in domain.rooms:
+            check_cancelled(control)
+            if self.can_place(domain.placement((), room)):
+                rooms.append(room)
+        if not rooms:
+            return None
+        return replace(domain, teachers=tuple(teachers), rooms=tuple(rooms))
+
     def add(self, placement: Placement) -> None:
         for mapping, key in self._keys(placement):
             mapping[key].append(placement)
@@ -81,6 +104,8 @@ class ResourceOccupancy:
     def remove(self, placement: Placement) -> None:
         for mapping, key in self._keys(placement):
             mapping[key].pop()
+            if not mapping[key]:
+                del mapping[key]
 
 
 @dataclass
@@ -190,6 +215,7 @@ def find_placements(
     control: SolverControl,
     constraints: tuple[ExtraConstraintSnapshot, ...] = (),
     rejections: SearchRejections | None = None,
+    ranking: PlacementRanking | None = None,
 ) -> Iterator[tuple[Placement, ...]]:
     tasks = tuple(
         requirement
@@ -213,44 +239,75 @@ def find_placements(
     iterators: list[Iterator[Placement]] = []
     deepest = 0
 
+    def restrict(domain: PlacementDomain) -> PlacementDomain | None:
+        domain = occupied.restrict(domain, control)
+        if domain is None:
+            return None
+        depth = len(selected)
+        representative = domain.placement(
+            domain.teachers[:domain.requirements.workload.required_teacher_count],
+            domain.rooms[0],
+        )
+        if (
+            depth
+            and tasks[depth].workload.id == tasks[depth - 1].workload.id
+            and representative.order_key[:3] <= selected[-1].order_key[:3]
+        ):
+            return None
+        if constrained is not None:
+            rejected_by = constrained.rejections(representative, depth)
+            if rejected_by:
+                if rejections is not None:
+                    for constraint in rejected_by:
+                        rejections.record(constraint)
+                return None
+        return domain
+
+    def candidates(depth: int) -> Iterator[Placement]:
+        def can_extend(domain, teachers, tail, count):
+            return not ranking.should_prune(
+                tuple(selected), tasks[depth:], control,
+                domain=domain, prefix=teachers, tail=tail, teacher_count=count,
+            )
+
+        return iter_placements(
+            tasks[depth],
+            settings,
+            control,
+            restrict_domain=restrict,
+            can_extend=can_extend if ranking is not None and ranking.scorer.criteria else None,
+        )
+
+    def backtrack() -> None:
+        previous = selected.pop()
+        occupied.remove(previous)
+        if constrained is not None:
+            constrained.remove(previous)
+
     while True:
         check_cancelled(control)
         depth = len(selected)
         if depth == len(tasks):
             yield tuple(selected)
-            previous = selected.pop()
-            occupied.remove(previous)
-            if constrained is not None:
-                constrained.remove(previous)
+            backtrack()
+            continue
+        if ranking is not None and ranking.should_prune(tuple(selected), tasks[depth:], control):
+            if len(iterators) > depth:
+                iterators.pop()
+            if not selected:
+                return
+            backtrack()
             continue
         if len(iterators) == depth:
-            iterators.append(iter_placements(tasks[depth], settings, control))
+            iterators.append(candidates(depth))
         try:
             placement = next(iterators[depth])
         except StopIteration:
             iterators.pop()
             if not selected:
                 return
-            previous = selected.pop()
-            occupied.remove(previous)
-            if constrained is not None:
-                constrained.remove(previous)
+            backtrack()
             continue
-        if (
-            depth
-            and tasks[depth].workload.id == tasks[depth - 1].workload.id
-            and placement.order_key <= selected[-1].order_key
-        ):
-            continue
-        if not occupied.can_place(placement):
-            continue
-        if constrained is not None:
-            rejected_by = constrained.rejections(placement, depth)
-            if rejected_by:
-                if rejections is not None:
-                    for constraint in rejected_by:
-                        rejections.record(constraint)
-                continue
         occupied.add(placement)
         if constrained is not None:
             constrained.add(placement, depth)

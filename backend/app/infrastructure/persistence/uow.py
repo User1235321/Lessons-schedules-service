@@ -18,6 +18,7 @@ from app.infrastructure.persistence.repositories.constraints import (
 from app.infrastructure.persistence.repositories.files import SqlStoredFileRepository
 from app.infrastructure.persistence.repositories.job_outbox import SqlJobOutbox
 from app.infrastructure.persistence.repositories.jobs import SqlJobRepository
+from app.infrastructure.persistence.repositories.object_deletions import SqlObjectDeletionQueue
 from app.infrastructure.persistence.repositories.projects import SqlProjectRepository
 from app.infrastructure.persistence.repositories.schedules import SqlScheduleRepository
 from app.infrastructure.persistence.repositories.users import (
@@ -46,6 +47,7 @@ class SqlUnitOfWork:
     constraints: SqlConstraintRepository
     criteria: SqlCriterionRepository
     files: SqlStoredFileRepository
+    object_deletions: SqlObjectDeletionQueue
 
     def __init__(
         self,
@@ -81,6 +83,7 @@ class SqlUnitOfWork:
         self.constraints = SqlConstraintRepository(self._session)
         self.criteria = SqlCriterionRepository(self._session)
         self.files = SqlStoredFileRepository(self._session)
+        self.object_deletions = SqlObjectDeletionQueue(self._session)
         return self
 
     def __exit__(self, *exc: object) -> None:

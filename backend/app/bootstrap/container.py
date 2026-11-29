@@ -6,6 +6,7 @@ from minio import Minio
 from redis import Redis
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
+from urllib3 import PoolManager, Timeout
 
 from app.application.academic.groups import (
     CreateGroup,
@@ -75,6 +76,7 @@ from app.application.constraints.use_cases import (
 )
 from app.application.import_export.exports import ExportSchedule
 from app.application.import_export.files import DeleteFile, DownloadFile, ListFiles
+from app.application.import_export.object_deletions import DeletePendingObject
 from app.application.import_export.ports import ObjectStorage
 from app.application.import_export.projects import ExportProject, ImportProject
 from app.application.import_export.resources import ImportResources
@@ -138,16 +140,23 @@ class Container:
     redis: Redis
     mail_sender: MailSender
 
-    def object_storage(self) -> ObjectStorage:
+    def object_storage(self, *, http_client: PoolManager | None = None) -> ObjectStorage:
         endpoint = self.settings.minio_endpoint
         return MinioObjectStorage(Minio(
             endpoint.removeprefix("https://").removeprefix("http://"),
             access_key=self.settings.minio_access_key, secret_key=self.settings.minio_secret_key,
             secure=endpoint.startswith("https://"),
+            http_client=http_client,
         ), self.settings.minio_bucket)
 
     def export_project(self) -> ExportProject:
-        return ExportProject(SqlUnitOfWork(self.session_factory, snapshot=True), self.object_storage(), self.ids, self.clock)
+        return ExportProject(
+            snapshot=SqlUnitOfWork(self.session_factory, snapshot=True),
+            uow=self.uow(),
+            storage=self.object_storage(),
+            ids=self.ids,
+            clock=self.clock,
+        )
 
     def import_project(self) -> ImportProject:
         return ImportProject(self.uow(), self.object_storage(), self.ids, self.clock)
@@ -163,6 +172,11 @@ class Container:
 
     def delete_file(self) -> DeleteFile:
         return DeleteFile(self.uow(), self.object_storage())
+
+    def delete_pending_object(self) -> DeletePendingObject:
+        # Блокировка ключа и цикл диспетчера не должны ждать долгих ретраев клиента MinIO.
+        http_client = PoolManager(timeout=Timeout(connect=2, read=5), retries=False)
+        return DeletePendingObject(self.uow(), self.object_storage(http_client=http_client))
 
     def export_schedule(self) -> ExportSchedule:
         return ExportSchedule(self.uow(), self.object_storage(), self.ids, self.clock)

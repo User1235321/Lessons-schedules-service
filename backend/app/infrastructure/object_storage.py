@@ -42,5 +42,8 @@ class MinioObjectStorage:
     def delete(self, key: ObjectKey) -> None:
         try:
             self.client.remove_object(self.bucket, key)
+        except S3Error as error:
+            if error.code not in {"NoSuchKey", "NoSuchBucket"}:
+                raise ObjectStorageError("Не удалось удалить файл") from error
         except (MinioException, HTTPError) as error:
             raise ObjectStorageError("Не удалось удалить файл") from error

@@ -141,6 +141,7 @@ class ProjectRestore:
 
 @dataclass
 class ExportProject:
+    snapshot: UnitOfWork
     uow: UnitOfWork
     storage: ObjectStorage
     ids: IdGenerator
@@ -149,11 +150,15 @@ class ExportProject:
     def execute(
         self, user: UserId, project_id: ProjectId, encode: Callable[[ProjectContents], bytes]
     ) -> StoredFile:
-        with self.uow:
-            project = owned_project(self.uow, project_id, user)
-            contents = ProjectContents.read(self.uow, project)
-            contents.read_history(self.uow, self.storage)
+        with self.snapshot:
+            project = owned_project(self.snapshot, project_id, user)
+            contents = ProjectContents.read(self.snapshot, project)
+            contents.read_history(self.snapshot, self.storage)
             content = encode(contents)
+
+        # Повторяем проверку в новой транзакции, в которой будет записан результат.
+        with self.uow:
+            owned_project(self.uow, project_id, user, for_update=True)
             file_id = StoredFileId(self.ids.new_id())
             file = StoredFile(
                 id=file_id,

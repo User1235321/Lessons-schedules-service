@@ -28,7 +28,7 @@ class ExportSchedule:
         encode: Callable[[Schedule, str], bytes],
     ) -> StoredFile:
         with self.uow:
-            owned_project(self.uow, project_id, user_id)
+            owned_project(self.uow, project_id, user_id, for_update=True)
             if extension not in CONTENT_TYPES:
                 raise UnsupportedFileFormat("Поддерживаются JSON, CSV, XLSX и ODS")
             schedule = self.uow.schedules.get(project_id, schedule_id)

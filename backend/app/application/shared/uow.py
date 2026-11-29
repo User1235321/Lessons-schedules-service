@@ -14,7 +14,7 @@ from app.application.auth.ports import (
     UserSessionRepository,
 )
 from app.application.constraints.ports import ConstraintRepository, CriterionRepository
-from app.application.import_export.ports import StoredFileRepository
+from app.application.import_export.ports import ObjectDeletionQueue, StoredFileRepository
 from app.application.projects.ports import ProjectRepository
 from app.application.scheduling.ports import JobOutbox, JobRepository, ScheduleRepository
 
@@ -38,6 +38,7 @@ class UnitOfWork(Protocol):
     constraints: ConstraintRepository
     criteria: CriterionRepository
     files: StoredFileRepository
+    object_deletions: ObjectDeletionQueue
 
     def __enter__(self) -> Self: ...
 

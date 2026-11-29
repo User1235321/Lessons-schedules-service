@@ -23,7 +23,8 @@ export function validateEmail(email) {
 // Длина проверяется только у нового пароля (F_Auth_2). При входе любой неподходящий
 // пароль просто окажется неверным
 export function validateNewPassword(password) {
-  if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
+  const length = Array.from(password).length;
+  if (length < MIN_PASSWORD_LENGTH || length > MAX_PASSWORD_LENGTH) {
     return `Пароль должен содержать от ${MIN_PASSWORD_LENGTH} до ${MAX_PASSWORD_LENGTH} символов`;
   }
   return null;

@@ -144,6 +144,12 @@ def restore_job(record: PortableJob, mapping, destination: ProjectId) -> Archive
                 _reference(mapping, "entries", key, historical=True)
                 for key in existing.fixed_entry_ids
             ),
+            pins=tuple(
+                replace(
+                    pin, entry_id=_reference(mapping, "entries", pin.entry_id, historical=True)
+                )
+                for pin in existing.pins
+            ),
         )
     restored = replace(
         job,

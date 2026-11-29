@@ -217,7 +217,10 @@ def test_group_scope_also_applies_to_subgroup_but_not_other_groups() -> None:
             workload(THIRD, target=OTHER_GROUP),
         ),
         groups=(GroupSnapshot(GROUP, "А", 20), GroupSnapshot(OTHER_GROUP, "Б", 20)),
-        subgroups=(SubgroupSnapshot(SUBGROUP, GROUP, "А1", 10),),
+        subgroups=(
+            SubgroupSnapshot(SUBGROUP, GROUP, "А1", 10),
+            SubgroupSnapshot(UUID(int=6), GROUP, "А2", 10),
+        ),
         constraints=(
             constraint(
                 ConstraintKind.MIN_START_TIME,

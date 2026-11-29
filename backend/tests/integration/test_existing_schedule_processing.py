@@ -221,8 +221,9 @@ def test_invalid_requests_do_not_create_jobs_or_access_other_projects(api, stora
         assert uow.job_outbox.get_pending_for_update() is None
 
 
-def test_processing_without_workloads_returns_diagnostics(
-    api, container, storage, monkeypatch, migrated_engine
+@pytest.mark.parametrize("mode", ["FULL", "MIN_CHANGES"])
+def test_processing_without_workloads(
+    api, container, storage, monkeypatch, migrated_engine, mode
 ):
     state = Mock()
     state.is_cancel_requested.return_value = False
@@ -232,7 +233,7 @@ def test_processing_without_workloads_returns_diagnostics(
     project = new_project(api, owner)
     saved = upload(api, owner, project, [lesson(9)]).json()
     path = "/schedules/" + saved["schedule_ids"][0]
-    queued = api.post(path + "/reoptimize", headers=owner, json={"mode": "FULL"})
+    queued = api.post(path + "/reoptimize", headers=owner, json={"mode": mode})
     assert queued.status_code == 202
     with container.uow() as uow:
         message = uow.job_outbox.get_pending_for_update()
@@ -242,8 +243,15 @@ def test_processing_without_workloads_returns_diagnostics(
     job_url = "/generation-jobs/" + queued.json()["job_id"]
     result = api.get(job_url, headers=owner).json()
     assert result["status"] == "COMPLETED"
-    assert result["diagnostics"]
-    assert api.get(job_url + "/schedules", headers=owner).json() == []
+    variants = api.get(job_url + "/schedules", headers=owner).json()
+    if mode == "FULL":
+        assert not result["diagnostics"]
+        (variant,) = variants
+        assert variant["entries"] == []
+        assert variant["source"] == "GENERATED"
+    else:
+        assert result["diagnostics"]
+        assert variants == []
     assert api.get(path, headers=owner).json()["source"] == "IMPORTED"
 
 

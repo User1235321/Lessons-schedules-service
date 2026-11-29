@@ -1,3 +1,4 @@
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import time
@@ -187,6 +188,15 @@ def _suitable_rooms(
     )
 
 
+def incomplete_subgroup_diagnostics(problem: ScheduleProblem) -> tuple[SolverDiagnostic, ...]:
+    counts = Counter(subgroup.group_id for subgroup in problem.subgroups)
+    return tuple(
+        SolverDiagnostic(f"В группе «{group.name}» должна быть минимум две подгруппы")
+        for group in problem.groups
+        if counts[group.id] == 1
+    )
+
+
 def prepare_requirements(
     problem: ScheduleProblem, control: SolverControl
 ) -> tuple[tuple[LessonRequirements, ...], tuple[SolverDiagnostic, ...]]:
@@ -195,7 +205,7 @@ def prepare_requirements(
     subgroups = {subgroup.id: subgroup for subgroup in problem.subgroups}
     streams = {stream.id: (stream.name, stream.group_ids) for stream in problem.streams}
     requirements: list[LessonRequirements] = []
-    diagnostics: list[SolverDiagnostic] = []
+    diagnostics = list(incomplete_subgroup_diagnostics(problem))
     unary_kinds = {
         ConstraintKind.MIN_START_TIME,
         ConstraintKind.MAX_END_TIME,

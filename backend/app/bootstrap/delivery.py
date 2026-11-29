@@ -19,23 +19,29 @@ def main() -> None:
     signal(SIGINT, lambda *_: stopping.set())
     signal(SIGTERM, lambda *_: stopping.set())
     container = build_container(settings)
-    delivery = container.deliver_pending_job()
     try:
+        deliveries = (
+            container.deliver_pending_job().execute,
+            container.delete_pending_object().execute,
+        )
         while not stopping.is_set():
-            try:
-                delivered = delivery.execute()
-            except JobPublishError:
-                delivered = False
-            except SQLAlchemyError as error:
-                logger.exception(
-                    "Outbox delivery failed",
-                    extra={
-                        "event": "outbox.delivery.failed",
-                        "exception_type": type(error).__name__,
-                    },
-                )
-                delivered = False
-            if not delivered:
+            worked = False
+            for deliver in deliveries:
+                if stopping.is_set():
+                    break
+                try:
+                    worked = deliver() or worked
+                except JobPublishError:
+                    pass
+                except SQLAlchemyError as error:
+                    logger.exception(
+                        "Outbox delivery failed",
+                        extra={
+                            "event": "outbox.delivery.failed",
+                            "exception_type": type(error).__name__,
+                        },
+                    )
+            if not worked:
                 stopping.wait(1)
     finally:
         container.close()

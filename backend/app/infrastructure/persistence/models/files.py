@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, String, Text
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.domain.files import StoredFileCategory
@@ -36,3 +36,12 @@ class StoredFileRow(Base):
     job_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("schedule_jobs.id", ondelete="SET NULL"), index=True
     )
+
+
+class ObjectDeletionRow(Base):
+    __tablename__ = "object_deletion_queue"
+    __table_args__ = (Index("ix_object_deletion_ready", "ready_at", "object_key"),)
+
+    # Ключ переживает каскадное удаление проекта и его файлов.
+    object_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    ready_at: Mapped[datetime] = mapped_column(server_default=func.now())

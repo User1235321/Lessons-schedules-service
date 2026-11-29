@@ -425,3 +425,71 @@ def test_import_checks_stream_constraints_without_workload():
     assert {item.code for item in validate_schedule(schedule(original), data)} == {
         "MIN_START_TIME",
     }
+
+
+def test_change_count_deduplicates_mixed_assignments_and_ignores_order():
+    first = entry().teachers[0]
+    second = TeacherAssignment("Другой преподаватель", SECOND_TEACHER)
+    original = replace(
+        entry(), teachers=(TeacherAssignment(first.display_name), second, first)
+    )
+    candidate = replace(original, teachers=(second, first))
+
+    assert _distance(original, candidate) == 0
+    assert _distance(original, replace(candidate, teachers=(first,))) == 1
+
+
+def test_change_count_does_not_match_namesakes_by_text():
+    first = entry().teachers[0]
+    second = TeacherAssignment(first.display_name, SECOND_TEACHER)
+    original = replace(entry(), teachers=(first, TeacherAssignment(first.display_name)))
+    candidate = replace(original, teachers=(first, second))
+
+    assert _distance(original, candidate) == 1
+    assert _distance(original, replace(candidate, teachers=(second, first))) == 1
+    assert _distance(
+        replace(original, teachers=(first,)),
+        replace(candidate, teachers=(second,)),
+    ) == 1
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_fixed_lab_preserves_mixed_assignments_independently_of_order(reverse):
+    first = teacher(lesson_type="LAB")
+    second = teacher(SECOND_TEACHER, lesson_type="LAB")
+    assignments = (
+        TeacherAssignment(second.full_name),
+        TeacherAssignment(first.full_name, first.id),
+    )
+    original = replace(
+        entry(9),
+        lesson_type="LAB",
+        teachers=assignments[::-1] if reverse else assignments,
+    )
+    data = problem(
+        workloads=(workload(lesson_type="LAB", teacher_count=2),),
+        teachers=(first, second),
+    )
+    source = ExistingScheduleInput(schedule=schedule(original), fixed_entry_ids=(original.id,))
+
+    result = ExistingScheduleSolver().solve(source, JobType.AUTO_REPAIR, data, RecordingControl())
+
+    assert result.status is SolverStatus.SOLVED
+    (fixed,) = result.variants[0].entries
+    assert {item.teacher_id for item in fixed.teachers} == {first.id, second.id}
+    assert (fixed.week, fixed.weekday, fixed.start_time, fixed.end_time) == (
+        original.week, original.weekday, original.start_time, original.end_time,
+    )
+
+
+def test_fixed_entry_does_not_choose_teacher_from_ambiguous_name():
+    first = teacher()
+    second = replace(teacher(SECOND_TEACHER), full_name=first.full_name)
+    original = replace(entry(9), teachers=(TeacherAssignment(first.full_name),))
+    source = ExistingScheduleInput(schedule=schedule(original), fixed_entry_ids=(original.id,))
+    data = problem(teachers=(first, second))
+
+    result = ExistingScheduleSolver().solve(source, JobType.AUTO_REPAIR, data, RecordingControl())
+
+    assert result.status is SolverStatus.INFEASIBLE
+    assert not result.variants

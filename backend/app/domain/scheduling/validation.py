@@ -31,6 +31,9 @@ from app.domain.scheduling.schedule import (
     ScheduleConflict,
     ScheduleEntry,
     ScheduleSource,
+    teacher_identities,
+    teacher_label,
+    teacher_name_index,
 )
 from app.domain.shared.week import Weekday
 
@@ -228,6 +231,123 @@ def _subject_id(placement: _Placement, subjects: dict[str, set[UUID]]) -> UUID |
     return identifier if isinstance(identifier, UUID) else None
 
 
+def _disjoint_teacher_sets(choices: frozenset[frozenset[UUID]]) -> int:
+    used: set[UUID] = set()
+    count = 0
+    for candidates in sorted(choices, key=len):
+        if used.isdisjoint(candidates):
+            used.update(candidates)
+            count += 1
+    return count
+
+
+def _minimum_teacher_count(choices: tuple[frozenset[UUID], ...]) -> int:
+    remaining = frozenset(choices)
+    best = len(remaining)
+    pending = [(remaining, 0)]
+    visited: dict[frozenset[frozenset[UUID]], int] = {}
+    while pending:
+        remaining, count = pending.pop()
+        if not remaining:
+            best = min(best, count)
+            continue
+        if count + _disjoint_teacher_sets(remaining) >= best:
+            continue
+        if visited.get(remaining, best) <= count:
+            continue
+        visited[remaining] = count
+        pivot = min(remaining, key=len)
+        frequency = Counter(teacher for candidates in remaining for teacher in candidates)
+        for teacher in sorted(pivot, key=frequency.__getitem__):
+            pending.append((
+                frozenset(candidates for candidates in remaining if teacher not in candidates),
+                count + 1,
+            ))
+    return best
+
+
+def _augment_teacher_matching(
+    index: int,
+    choices: tuple[frozenset[UUID], ...],
+    owners: dict[UUID, int],
+    assigned: dict[int, UUID],
+) -> bool:
+    pending = [index]
+    parents: dict[UUID, int] = {}
+    while pending:
+        current = pending.pop()
+        for teacher in choices[current]:
+            if teacher in parents:
+                continue
+            parents[teacher] = current
+            if teacher in owners:
+                pending.append(owners[teacher])
+                continue
+            while teacher is not None:
+                current = parents[teacher]
+                previous = assigned.get(current)
+                owners[teacher] = current
+                assigned[current] = teacher
+                teacher = previous
+            return True
+    return False
+
+
+def _maximum_teacher_count(choices: tuple[frozenset[UUID], ...]) -> int:
+    owners: dict[UUID, int] = {}
+    assigned: dict[int, UUID] = {}
+    for index in range(len(choices)):
+        _augment_teacher_matching(index, choices, owners, assigned)
+    return len(assigned)
+
+
+def _teacher_count_bounds(
+    known: set[UUID | str], choices: tuple[frozenset[UUID], ...], unknown: int
+) -> tuple[int, int]:
+    minimum_choices = tuple(candidates for candidates in choices if candidates.isdisjoint(known))
+    maximum_choices = tuple(candidates.difference(known) for candidates in choices)
+    minimum = len(known) + _minimum_teacher_count(minimum_choices)
+    maximum = len(known) + _maximum_teacher_count(maximum_choices) + unknown
+    return max(minimum, int(unknown > 0)), maximum
+
+
+def _teacher_count_conflicts(
+    entry: ScheduleEntry,
+    required: int | None,
+    identities: tuple[UUID | str | None, ...],
+    teacher_names: dict[str, set[UUID]],
+    generated: bool,
+) -> Iterator[ScheduleConflict]:
+    known = {identity for identity in identities if identity is not None}
+    unresolved = identities.count(None)
+    if len(known) < len(identities) - unresolved:
+        yield _conflict(
+            "TEACHER_DUPLICATE", "Преподаватель назначен на занятие повторно", entry
+        )
+    if required is None or not (generated or entry.teachers):
+        return
+    minimum = maximum = len(known)
+    if unresolved and not generated:
+        choices = tuple(
+            frozenset(teacher_names.get(teacher_label(assignment.display_name), ()))
+            for assignment, identity in zip(entry.teachers, identities, strict=True)
+            if identity is None
+        )
+        minimum, maximum = _teacher_count_bounds(
+            known, tuple(candidates for candidates in choices if candidates),
+            sum(not candidates for candidates in choices),
+        )
+    if not minimum <= required <= maximum:
+        yield _conflict(
+            "TEACHER_COUNT",
+            "Количество преподавателей не соответствует типу занятия или нагрузке",
+            entry,
+            expected=required,
+            actual=minimum,
+            **({"possible_max": maximum} if maximum != minimum else {}),
+        )
+
+
 def _teacher_conflicts(
     placement: _Placement,
     teachers: dict[UUID, TeacherSnapshot],
@@ -245,27 +365,22 @@ def _teacher_conflicts(
             else None
         )
     )
-    if required is not None and (generated or entry.teachers) and len(entry.teachers) != required:
-        yield _conflict(
-            "TEACHER_COUNT",
-            "Количество преподавателей не соответствует типу занятия или нагрузке",
-            entry,
-            expected=required,
-            actual=len(entry.teachers),
-        )
-    for assignment in entry.teachers:
-        teacher_id = assignment.teacher_id
-        if not generated and teacher_id is None:
-            teacher_id = _identity(None, assignment.display_name, teacher_names)
-        teacher = teachers.get(teacher_id)
-        if teacher is None:
-            if generated:
+    identities = teacher_identities(entry.teachers, teacher_names)
+    yield from _teacher_count_conflicts(entry, required, identities, teacher_names, generated)
+    if generated:
+        for assignment in entry.teachers:
+            if assignment.teacher_id is None or assignment.teacher_id not in teachers:
                 yield _conflict(
                     "TEACHER_NOT_FOUND",
                     "Преподаватель занятия отсутствует в справочнике проекта",
                     entry,
                     teacher_id=str(assignment.teacher_id) if assignment.teacher_id else None,
                 )
+    for teacher_id in set(identities):
+        if not isinstance(teacher_id, UUID):
+            continue
+        teacher = teachers.get(teacher_id)
+        if teacher is None:
             continue
         if not covered_by(teacher.availability, entry):
             yield _conflict(
@@ -372,17 +487,10 @@ _OVERLAP_REASONS = {
 
 
 def _overlap_conflicts(
-    placements: list[_Placement], problem: ScheduleProblem
+    placements: list[_Placement],
+    problem: ScheduleProblem,
+    teacher_names: dict[str, set[UUID]],
 ) -> Iterator[ScheduleConflict]:
-    teacher_names = _identities(iter(
-        [(teacher.id, teacher.full_name) for teacher in problem.teachers]
-        + [
-            (teacher.teacher_id, teacher.display_name)
-            for placement in placements
-            for teacher in placement.entry.teachers
-            if teacher.teacher_id is not None
-        ]
-    ))
     room_names = _identities(iter(
         [(room.id, room.name) for room in problem.rooms]
         + [
@@ -400,8 +508,8 @@ def _overlap_conflicts(
         if not placement.groups and participant_label and not participant_targets.get(participant_label):
             resources.add(("GROUP_OVERLAP", participant_label))
         resources.update(
-            ("TEACHER_OVERLAP", _identity(teacher.teacher_id, teacher.display_name, teacher_names))
-            for teacher in entry.teachers
+            ("TEACHER_OVERLAP", identity)
+            for identity in teacher_identities(entry.teachers, teacher_names)
         )
         if placement.lesson_format is not LessonFormat.REMOTE:
             resources.add(("ROOM_OVERLAP", _identity(entry.room_id, entry.room_name, room_names)))
@@ -494,7 +602,9 @@ def validate_schedule(
     teachers = {teacher.id: teacher for teacher in problem.teachers}
     rooms = {room.id: room for room in problem.rooms}
     subjects = _identities((subject.id, subject.name) for subject in problem.subjects)
-    teacher_names = _identities((teacher.id, teacher.full_name) for teacher in problem.teachers)
+    teacher_names = teacher_name_index(
+        ((teacher.id, teacher.full_name) for teacher in problem.teachers), schedule.entries
+    )
     room_names = _identities((room.id, room.name) for room in problem.rooms)
     groups = {group.id: group for group in problem.groups}
     subgroups = {subgroup.id: subgroup for subgroup in problem.subgroups}
@@ -534,7 +644,7 @@ def validate_schedule(
                     actual=actual,
                 )
             )
-    conflicts.extend(_overlap_conflicts(placements, problem))
+    conflicts.extend(_overlap_conflicts(placements, problem, teacher_names))
     conflicts.extend(_extra_conflicts(problem, placements, by_workload, complete, partial_assignment))
     unique = {
         (conflict.code, conflict.entry_ids, repr(sorted(conflict.details.items()))): conflict

@@ -2,6 +2,8 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from redis import Redis
+from redis.exceptions import TimeoutError
+from testcontainers.community.redis import PingWaitStrategy, RedisContainer
 
 from app.domain.scheduling.job import JobProgress
 from app.domain.shared.ids import JobId
@@ -37,3 +39,30 @@ def test_completion_does_not_restore_expired_progress(redis_client: Redis) -> No
 
     assert store.get_progress(job_id) is None
     assert not store.is_cancel_requested(job_id)
+
+
+def test_cancel_flag_survives_abrupt_redis_restart(database_url: str) -> None:
+    command = ["redis-server", "--appendonly", "yes", "--appendfsync", "always"]
+    job_id = JobId(uuid4())
+    key = f"schedule-job:{job_id}:cancel"
+
+    with RedisContainer("redis:7-alpine").with_command(command) as redis:
+        with redis.get_client(decode_responses=True, socket_timeout=1) as client:
+            RedisJobStateStore(client).request_cancel(job_id)
+            assert client.ttl(key) == -1
+
+        server = redis.get_wrapped_container()
+        server.kill()
+        server.start()
+        server.reload()
+        (
+            PingWaitStrategy()
+            .with_startup_timeout(30)
+            .with_transient_exceptions(TimeoutError)
+            .wait_until_ready(redis)
+        )
+
+        with redis.get_client(decode_responses=True, socket_timeout=1) as client:
+            store = RedisJobStateStore(client)
+            assert store.is_cancel_requested(job_id)
+            assert client.ttl(key) == -1

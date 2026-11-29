@@ -189,6 +189,35 @@ def test_execution_failures_are_persisted(scheduling_context: tuple, failure: st
     assert failed.finished_at is not None
 
 
+def test_failed_final_cancel_check_prevents_result_commit(
+    scheduling_context: tuple, monkeypatch
+) -> None:
+    container, _, project = scheduling_context
+    job, process, message = prepare(scheduling_context)
+    get_for_update = SqlJobRepository.get_for_update
+    reads = 0
+
+    def fail_before_final_check(repository, project_id, job_id):
+        nonlocal reads
+        current = get_for_update(repository, project_id, job_id)
+        reads += 1
+        if reads == 2:
+            monkeypatch.setattr(
+                process.state,
+                "is_cancel_requested",
+                Mock(side_effect=JobStateStoreError("redis offline")),
+            )
+        return current
+
+    monkeypatch.setattr(SqlJobRepository, "get_for_update", fail_before_final_check)
+    assert process.execute(message)
+    failed = current_job(container, job)
+    assert failed.status is JobStatus.FAILED
+    assert failed.error_message
+    with container.uow() as uow:
+        assert uow.schedules.list_for_job(project.id, job.id) == []
+
+
 def test_result_and_completion_roll_back_together(scheduling_context: tuple, monkeypatch) -> None:
     container, _, project = scheduling_context
     job, process, message = prepare(scheduling_context)

@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { renderRoute, TEST_PROJECTS } from "./renderRoute.jsx";
@@ -46,7 +46,12 @@ const isWorkloadWrite = ([url, init]) =>
   /^\/api\/projects\/42\/workloads/.test(url) && ["POST", "PATCH"].includes(init?.method);
 
 async function openAddDialog(user) {
-  await user.click(await screen.findByRole("button", { name: "Добавить нагрузку" }));
+  const button = await waitFor(() => {
+    const addButton = screen.getByRole("button", { name: "Добавить нагрузку" });
+    expect(addButton.disabled).toBe(false);
+    return addButton;
+  });
+  await user.click(button);
   return screen.findByRole("dialog", { name: "Новая нагрузка" });
 }
 

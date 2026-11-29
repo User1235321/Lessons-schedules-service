@@ -195,12 +195,23 @@ describe("Обработка существующего расписания", (
     await screen.findByText("Изменения сохранены.");
     await user.click(screen.getByRole("checkbox", { name: "Зафиксировать день · Физика" }));
     await user.click(screen.getByRole("checkbox", { name: "Зафиксировать время · Алгебра" }));
+    await user.click(screen.getByRole("checkbox", { name: "Зафиксировать время · Физика" }));
     await user.click(screen.getByRole("button", { name: "Автоматическая корректировка" }));
     await screen.findByText("В очереди");
     const request = fetchMock.mock.calls.find(([path]) => path === base + "/auto-repair")[1];
     expect(JSON.parse(request.body)).toEqual({
-      pins: [{ entry_id: "one", fields: ["DAY"] }, { entry_id: "two", fields: ["TIME"] }]
+      pins: [{ entry_id: "one", fields: ["DAY", "TIME"] }, { entry_id: "two", fields: ["TIME"] }]
     });
+  });
+
+  it("передаёт только день, если время не закреплено", async () => {
+    const { user, fetchMock } = openEditor();
+    mockProcessing(fetchMock);
+    await user.click(await screen.findByRole("checkbox", { name: "Зафиксировать день · Физика" }));
+    await user.click(screen.getByRole("button", { name: "Автоматическая корректировка" }));
+    await screen.findByText("В очереди");
+    const request = fetchMock.mock.calls.find(([path]) => path === base + "/auto-repair")[1];
+    expect(JSON.parse(request.body)).toEqual({ pins: [{ entry_id: "one", fields: ["DAY"] }] });
   });
 
   it("восстанавливает завершённое задание и предоставляет ссылку на результат", async () => {
@@ -217,8 +228,10 @@ describe("Обработка существующего расписания", (
   it("отображает диагностику, если решение отсутствует", async () => {
     sessionStorage.setItem(processingKey, "processing-1");
     const { fetchMock } = openEditor();
-    mockProcessing(fetchMock, "COMPLETED", [{ message: "Фиксации несовместимы" }]);
+    mockProcessing(fetchMock, "COMPLETED", [{ message: "Фиксации несовместимы", workload_ids: ["load-1"], constraint_ids: ["constraint-1"] }]);
     expect(await screen.findByText("Фиксации несовместимы")).toBeTruthy();
+    expect(screen.getByText("Учебные нагрузки: load-1")).toBeTruthy();
+    expect(screen.getByText("Конфликтующие ограничения: constraint-1")).toBeTruthy();
     await waitFor(() => expect(screen.getByText("Допустимое расписание не найдено.")).toBeTruthy());
     expect(screen.queryByRole("link", { name: "Открыть расписание" })).toBeNull();
   });

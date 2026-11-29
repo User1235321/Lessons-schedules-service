@@ -96,7 +96,19 @@ export default function JobPanel({
       {job.diagnostics?.length > 0 && (
         <Alert severity="warning" sx={{ mt: 2 }}>
           Причины отсутствия решения:
-          <ul>{job.diagnostics.map((item, index) => <li key={index}>{item.message}</li>)}</ul>
+          <ul>
+            {job.diagnostics.map((item, index) => (
+              <li key={index}>
+                {item.message}
+                {item.workload_ids?.length > 0 && (
+                  <Typography variant="body2">Учебные нагрузки: {item.workload_ids.join(", ")}</Typography>
+                )}
+                {item.constraint_ids?.length > 0 && (
+                  <Typography variant="body2">Конфликтующие ограничения: {item.constraint_ids.join(", ")}</Typography>
+                )}
+              </li>
+            ))}
+          </ul>
         </Alert>
       )}
       {job.status === "COMPLETED" && (

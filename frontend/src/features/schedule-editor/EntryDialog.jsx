@@ -50,7 +50,9 @@ export default function EntryDialog({ entry, rooms, teachers, imported = false, 
       if (!start_time) errors.start_time = "Укажите время начала";
       if (!end_time) errors.end_time = "Укажите время окончания";
       else if (start_time && end_time <= start_time) errors.end_time = "Окончание должно быть позже начала";
-      if (imported && lesson_format !== "REMOTE" && room === storedRoom && !roomName.trim()) errors.roomName = "Укажите аудиторию";
+      if (imported && lesson_format !== "REMOTE" && room === storedRoom && !roomName.trim() && roomName !== entry.room_name) {
+        errors.roomName = "Укажите аудиторию";
+      }
       return errors;
     },
     onSubmit: (values) => onSave(entryChanges(entry, values))

@@ -22,6 +22,7 @@ export default function ScheduleProcessingPanel({ projectId, scheduleId, pins, d
       <Typography variant="body2" color="text.secondary">
         Полная оптимизация использует критерии проекта. Минимизация изменений сохраняет исходные назначения
         в приоритете. Фиксации дня и времени учитываются при автоматической корректировке.
+        Расчёт создаёт новое расписание на основе сохранённых данных, исходный вариант остаётся доступен.
       </Typography>
       <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap" }}>
         <Button variant="outlined" disabled={busy} onClick={() => start({ mode: "FULL" })}>

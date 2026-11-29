@@ -6,22 +6,22 @@ import { isFinal } from "./jobStatus.js";
 
 export const POLL_INTERVAL_MS = 1900;
 
-const storageKey = (projectId) => `generation-job:${projectId}`;
+const generationStorageKey = (projectId) => `generation-job:${projectId}`;
 
-function readStoredJobId(projectId) {
+function readStoredJobId(key) {
   try {
-    return sessionStorage.getItem(storageKey(projectId));
+    return sessionStorage.getItem(key);
   } catch {
     return null;
   }
 }
 
-function storeJobId(projectId, jobId) {
+function storeJobId(key, jobId) {
   try {
     if (jobId === null) {
-      sessionStorage.removeItem(storageKey(projectId));
+      sessionStorage.removeItem(key);
     } else {
-      sessionStorage.setItem(storageKey(projectId), jobId);
+      sessionStorage.setItem(key, jobId);
     }
   } catch {
     return;
@@ -41,9 +41,11 @@ function preferLatestStatus(current, next) {
   return next;
 }
 
-export function useGenerationJob(projectId, userId) {
+export function useGenerationJob(projectId, userId, {
+  key = generationStorageKey(projectId), startJob = (options) => generationApi.start(projectId, options)
+} = {}) {
   const [job, setJob] = useState(null);
-  const [restoring, setRestoring] = useState(() => readStoredJobId(projectId) !== null);
+  const [restoring, setRestoring] = useState(() => readStoredJobId(key) !== null);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState(null);
   const [pollError, setPollError] = useState(null);
@@ -56,8 +58,11 @@ export function useGenerationJob(projectId, userId) {
   const [resultsAttempt, setResultsAttempt] = useState(0);
   const requestVersion = useRef(0);
   const restorationRequest = useRef(null);
+  const startPending = useRef(false);
 
   const start = async (options) => {
+    if (startPending.current || restoring || (job && !isFinal(job.status))) return;
+    startPending.current = true;
     requestVersion.current += 1;
     setStartError(null);
     setPollError(null);
@@ -65,20 +70,21 @@ export function useGenerationJob(projectId, userId) {
     setCancelRequested(false);
     setStarting(true);
     try {
-      const { job_id: id, status } = await generationApi.start(projectId, options);
-      storeJobId(projectId, id);
+      const { job_id: id, status } = await startJob(options);
+      storeJobId(key, id);
       setSchedules(null);
       setResultsError(null);
       setJob({ id, status, progress: null, error_message: null });
     } catch (error) {
       setStartError(error);
     } finally {
+      startPending.current = false;
       setStarting(false);
     }
   };
 
   useEffect(() => {
-    const id = readStoredJobId(projectId);
+    const id = readStoredJobId(key);
     if (id === null) {
       return undefined;
     }
@@ -99,7 +105,7 @@ export function useGenerationJob(projectId, userId) {
           return;
         }
         if (error.code === "NOT_FOUND") {
-          storeJobId(projectId, null);
+          storeJobId(key, null);
         } else {
           setJob({ id, status: "UNKNOWN", progress: null, error_message: null });
           setPollError(error);
@@ -117,7 +123,7 @@ export function useGenerationJob(projectId, userId) {
     return () => {
       stopped = true;
     };
-  }, [projectId]);
+  }, [key]);
 
   const cancel = async () => {
     requestVersion.current += 1;
@@ -169,7 +175,7 @@ export function useGenerationJob(projectId, userId) {
       } catch (error) {
         if (active && requestVersion.current === version) {
           if (error.code === "NOT_FOUND") {
-            storeJobId(projectId, null);
+            storeJobId(key, null);
             setJob(null);
             setPollError(error);
             keepPolling = false;
@@ -191,7 +197,7 @@ export function useGenerationJob(projectId, userId) {
       active = false;
       clearTimeout(timer);
     };
-  }, [projectId, job?.id, shouldPoll]);
+  }, [key, job?.id, shouldPoll]);
 
   useEffect(() => {
     if (job?.status !== "COMPLETED") {

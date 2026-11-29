@@ -2,10 +2,8 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from redis import Redis
-from redis.backoff import ConstantBackoff
-from redis.exceptions import ConnectionError, TimeoutError
-from redis.retry import Retry
-from testcontainers.community.redis import RedisContainer
+from redis.exceptions import TimeoutError
+from testcontainers.community.redis import PingWaitStrategy, RedisContainer
 
 from app.domain.scheduling.job import JobProgress
 from app.domain.shared.ids import JobId
@@ -57,13 +55,14 @@ def test_cancel_flag_survives_abrupt_redis_restart(database_url: str) -> None:
         server.kill()
         server.start()
         server.reload()
+        (
+            PingWaitStrategy()
+            .with_startup_timeout(30)
+            .with_transient_exceptions(TimeoutError)
+            .wait_until_ready(redis)
+        )
 
-        with redis.get_client(
-            decode_responses=True,
-            socket_timeout=1,
-            retry=Retry(ConstantBackoff(0.1), 100),
-            retry_on_error=[ConnectionError, TimeoutError],
-        ) as client:
+        with redis.get_client(decode_responses=True, socket_timeout=1) as client:
             store = RedisJobStateStore(client)
             assert store.is_cancel_requested(job_id)
             assert client.ttl(key) == -1

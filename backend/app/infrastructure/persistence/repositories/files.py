@@ -1,10 +1,10 @@
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.domain.files import StoredFile, StoredFileCategory
 from app.domain.shared.errors import AlreadyExists, InvalidValue, NotFound
-from app.domain.shared.ids import ProjectId, StoredFileId
+from app.domain.shared.ids import ProjectId, StoredFileId, UserId
 from app.infrastructure.persistence.errors import violated_constraint
 from app.infrastructure.persistence.models.files import StoredFileRow
 from app.infrastructure.persistence.models.jobs import JobRow
@@ -56,6 +56,20 @@ class SqlStoredFileRepository:
                 raise AlreadyExists("Файл уже зарегистрирован", file_id=str(file.id)) from error
             raise
 
+    def update_schedule_link(self, file: StoredFile) -> None:
+        self._validate_references(file)
+        updated = self._session.scalar(
+            update(StoredFileRow)
+            .where(
+                StoredFileRow.project_id == file.project_id,
+                StoredFileRow.id == file.id,
+            )
+            .values(schedule_id=file.schedule_id)
+            .returning(StoredFileRow.id)
+        )
+        if updated is None:
+            raise NotFound("Файл не найден", file_id=str(file.id))
+
     def get(self, project_id: ProjectId, file_id: StoredFileId) -> StoredFile | None:
         row = self._session.scalar(
             select(StoredFileRow).where(
@@ -64,11 +78,27 @@ class SqlStoredFileRepository:
         )
         return _to_domain(row) if row else None
 
-    def list_in_project(self, project_id: ProjectId) -> list[StoredFile]:
-        rows = self._session.scalars(
+    def get_owned(
+        self, file_id: StoredFileId, user_id: UserId, *, for_update: bool = False
+    ) -> StoredFile | None:
+        query = (
             select(StoredFileRow)
-            .where(StoredFileRow.project_id == project_id)
-            .order_by(StoredFileRow.created_at.desc(), StoredFileRow.id)
+            .join(ProjectRow, ProjectRow.id == StoredFileRow.project_id)
+            .where(StoredFileRow.id == file_id, ProjectRow.owner_id == user_id)
+        )
+        if for_update:
+            query = query.with_for_update(of=StoredFileRow)
+        row = self._session.scalar(query)
+        return _to_domain(row) if row else None
+
+    def list_in_project(
+        self, project_id: ProjectId, *, category: StoredFileCategory | None = None
+    ) -> list[StoredFile]:
+        query = select(StoredFileRow).where(StoredFileRow.project_id == project_id)
+        if category is not None:
+            query = query.where(StoredFileRow.category == category.value)
+        rows = self._session.scalars(
+            query.order_by(StoredFileRow.created_at.desc(), StoredFileRow.id)
         )
         return [_to_domain(row) for row in rows]
 

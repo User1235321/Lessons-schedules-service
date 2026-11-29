@@ -1,0 +1,72 @@
+import json
+from hashlib import sha256
+
+import pytest
+
+from app.api.schemas.archive_graph import ArchiveGraph, canonical_json, decode_archive_document
+from app.domain.shared.errors import InvalidValue
+
+
+def build_archive(graph, state, files):
+    root = graph.add({"type": "manifest", "state": state, "files": files})
+    return graph.serialize(root)
+
+
+def test_archive_reconstructs_canonical_bytes_and_shares_blobs():
+    graph = ArchiveGraph()
+    state = graph.add({"type": "state", "data": {"version": 2, "project": {"name": "Ёж"}}})
+    content = b"\x00\x01\xff"
+    blob = graph.include(content, json_file=False)
+    assert graph.include(content, json_file=False) == blob
+    first = build_archive(graph, state, [{"object_id": blob}])
+    second_graph = ArchiveGraph()
+    first_ref = second_graph.include(first, json_file=True)
+    state_ref = second_graph.add(
+        {"type": "state", "data": {"version": 2, "project": {"name": "Ёж"}}}
+    )
+    assert state_ref == state
+    second = build_archive(
+        second_graph, state, [{"object_id": first_ref}, {"object_id": blob}]
+    )
+    document, restored = decode_archive_document(second)
+    assert restored is not None
+    assert [restored.materialize(file["content"]) for file in document["files"]] == [first, content]
+    for file in document["files"]:
+        key = file["content"]
+        assert restored.content_size(key) == len(restored.materialize(key))
+    assert len(json.loads(second)["objects"]) == 4
+
+
+def test_noncanonical_and_legacy_archives_are_preserved_verbatim():
+    graph = ArchiveGraph()
+    state = graph.add({"type": "state", "data": {"version": 2}})
+    original = build_archive(graph, state, [])
+    noncanonical = json.dumps(json.loads(original), indent=2).encode()
+    legacy = b'{ "version": 2, "files": [] }'
+    for content in (noncanonical, legacy):
+        ref = graph.include(content, json_file=True)
+        assert graph.objects[ref]["type"] == "blob"
+        assert graph.materialize(ref) == content
+
+
+def test_archive_rejects_missing_objects_even_with_valid_manifest_hash():
+    graph = ArchiveGraph()
+    state = graph.add({"type": "state", "data": {"version": 2}})
+    original = build_archive(graph, state, [])
+    document = json.loads(original)
+    node = document["objects"].pop(document["root"])
+    node["files"] = [{"object_id": "missing"}]
+    key = sha256(canonical_json(node)).hexdigest()
+    document["root"] = key
+    document["objects"][key] = node
+    with pytest.raises(InvalidValue, match="Отсутствует связанный объект"):
+        decode_archive_document(canonical_json(document))
+
+
+def test_archive_graph_detects_cycles_without_recursive_traversal():
+    graph = ArchiveGraph()
+    state = graph.add({"type": "state", "data": {"version": 2}})
+    graph.objects["a"] = {"type": "manifest", "state": state, "files": [{"object_id": "b"}]}
+    graph.objects["b"] = {"type": "manifest", "state": state, "files": [{"object_id": "a"}]}
+    with pytest.raises(InvalidValue, match="Циклическая ссылка"):
+        graph.reachable("a")

@@ -1,0 +1,784 @@
+import json
+from base64 import b64encode
+from dataclasses import replace
+from urllib.parse import quote
+from uuid import UUID, uuid4
+
+import pytest
+
+from app.api.schemas.archive_graph import decode_archive_document
+from app.application.scheduling.validation_data import load_validation_data
+from app.domain.scheduling.job import (
+    ExistingScheduleInput,
+    Job,
+    JobStatus,
+    JobType,
+    ResultMode,
+    ResultOptions,
+    SolverDiagnostic,
+)
+from app.domain.scheduling.schedule import CriterionScore, ScheduleSource
+from tests.api_calls import created, new_project, sign_in
+
+
+@pytest.fixture
+def objects(container, monkeypatch):
+    class MemoryObjects(dict):
+        def put(self, key, data, *, content_type):
+            self[key] = data
+
+        def delete(self, key):
+            self.pop(key, None)
+
+    storage = MemoryObjects()
+    monkeypatch.setattr(container, "object_storage", lambda: storage)
+    return storage
+
+
+def archive_document(content):
+    document, graph = decode_archive_document(content)
+    if graph is not None:
+        for file in document["files"]:
+            file["content"] = b64encode(graph.materialize(file["content"])).decode("ascii")
+    return document
+
+
+def upload(api, owner, project, mode, name, content, **fields):
+    return api.post(
+        f"/projects/{project}/imports",
+        headers=owner,
+        data={"import_mode": mode, **fields},
+        files={"file": (name, content)},
+    )
+
+
+def export(api, owner, project, **body):
+    result = api.post(f"/projects/{project}/exports", headers=owner, json=body)
+    assert result.status_code == 201, result.text
+    file = result.json()
+    assert file["category"] == "EXPORT" and file["project_id"] == project
+    response = api.get("/files/" + file["id"], headers=owner)
+    assert response.status_code == 200
+    assert response.headers["content-disposition"].endswith(quote(file["original_name"]))
+    assert len(response.content) == file["size_bytes"]
+    return file, response.content
+
+
+@pytest.mark.parametrize("extension", ["xlsx", "ods", "csv", "json"])
+def test_schedule_formats_preserve_text_and_teachers_and_check_file_ownership(
+    api, objects, extension
+):
+    owner, other = sign_in(api), sign_in(api, "outsider@example.org")
+    project = new_project(api, owner)
+    entry = {
+        "week": "ODD",
+        "weekday": "MONDAY",
+        "start_time": "09:00",
+        "end_time": "10:40",
+        "subject_name": "=Физика, часть 2",
+        "participant_label": "Группа «Ёж»",
+        "teachers": [{"display_name": "Иванов"}, {"display_name": "Петрова"}],
+    }
+    original = json.dumps([entry], ensure_ascii=False).encode()
+    saved = upload(api, owner, project, "SCHEDULE", "русский.json", original).json()
+    schedule = saved["schedule_ids"][0]
+    file, content = export(
+        api, owner, project, scope="SCHEDULE", file_format=extension, schedule_id=schedule
+    )
+    if extension == "csv":
+        assert "'=Физика, часть 2" in content.decode("utf-8-sig")
+    listing = f"/projects/{project}/files"
+    assert api.get(listing, headers=other).status_code == 404
+    assert api.get(listing, headers=owner, params={"category": "UPLOAD"}).json() == [saved["file"]]
+    assert api.get(listing, headers=owner, params={"category": "EXPORT"}).json() == [file]
+    path = "/files/" + file["id"]
+    assert api.get(path).status_code == 401
+    assert api.get(path, headers=other).status_code == 404
+    assert api.delete(path, headers=other).status_code == 404
+    assert api.get(path, headers=owner).content == content
+    again = upload(api, owner, project, "SCHEDULE", "повтор." + extension, content).json()
+    assert again["errors"] == [] and again["imported_count"] == 1
+    restored = api.get("/schedules/" + again["schedule_ids"][0], headers=owner).json()["entries"][0]
+    assert (
+        restored["subject_name"] == entry["subject_name"]
+        and restored["participant_label"] == entry["participant_label"]
+    )
+    assert [t["display_name"] for t in restored["teachers"]] == ["Иванов", "Петрова"]
+    assert api.delete(path, headers=owner).status_code == 204
+    assert api.get(path, headers=owner).status_code == 404
+    assert not any(file["id"] in key for key in objects)
+    assert api.get("/schedules/" + schedule, headers=owner).status_code == 200
+    another = new_project(api, owner, "Другой проект")
+    assert (
+        api.post(
+            f"/projects/{another}/exports",
+            headers=owner,
+            json={"scope": "SCHEDULE", "schedule_id": schedule, "file_format": extension},
+        ).status_code
+        == 404
+    )
+
+
+def test_selected_fields_partial_rows_and_update_scope(api, objects):
+    owner, other = sign_in(api), sign_in(api, "other@example.org")
+    project = new_project(api, owner)
+    outsider = new_project(api, other)
+    foreign = created(
+        api, f"/projects/{outsider}/groups", other, {"name": "Чужая", "student_count": 4}
+    )
+    path = f"/projects/{project}/groups"
+    group = created(api, path, owner, {"name": "Первая", "student_count": 12})
+    content = (
+        "id;Название;Размер;Лишнее\n"
+        f"{group['id']};Новая;;ничего\n"
+        ";Вторая;5;пропустить\n;Брак;-1;пропустить\n"
+        f"{foreign['id']};Чужая правка;;пропустить\n"
+        ";Вторая;5;дубликат\n;Последняя;3;после ошибки БД\n"
+    ).encode()
+    data = upload(
+        api,
+        owner,
+        project,
+        "RESOURCE",
+        "группы.csv",
+        content,
+        resource="groups",
+        mapping=json.dumps({"Название": "name", "Размер": "student_count"}),
+    ).json()
+    assert data["imported_count"] == 3, data
+    assert {issue["row"] for issue in data["errors"]} == {4, 5, 6}
+    groups = {x["name"]: x["student_count"] for x in api.get(path, headers=owner).json()}
+    assert groups == {"Новая": 12, "Вторая": 5, "Последняя": 3}
+    assert api.get("/files/" + data["file"]["id"], headers=owner).content == content
+    assert api.get(f"/projects/{outsider}/groups", headers=other).json()[0]["name"] == "Чужая"
+
+
+def test_project_archive_restores_new_ids_references_settings_and_scores(api, container, objects):
+    owner = sign_in(api)
+    source = new_project(api, owner, "Осень — физика")
+    base = "/projects/" + source
+    subject = created(api, base + "/subjects", owner, {"name": "Физика"})
+    group = created(api, base + "/groups", owner, {"name": "Группа", "student_count": 12})
+    subgroup = created(
+        api,
+        base + "/subgroups",
+        owner,
+        {"name": "Подгруппа", "student_count": 6, "group_id": group["id"]},
+    )
+    created(api, base + "/streams", owner, {"name": "Поток", "group_ids": [group["id"]]})
+    cap = {"subject_id": subject["id"], "lesson_type": "LECTURE"}
+    teacher = created(
+        api,
+        base + "/teachers",
+        owner,
+        {
+            "full_name": "Петрова",
+            "capabilities": [cap],
+            "availability": [{"week": "ANY", "day": "MONDAY", "start": "09:00", "end": "15:00"}],
+        },
+    )
+    room = created(
+        api,
+        base + "/rooms",
+        owner,
+        {
+            "name": "Аудитория",
+            "capacity": 30,
+            "room_type": "PRACTICE_SPECIALIZED",
+            "availability": [
+                {"week": "ANY", "weekday": "MONDAY", "start_time": "09:00", "end_time": "15:00"}
+            ],
+            "capabilities": [cap],
+        },
+    )
+    work = created(
+        api,
+        base + "/workloads",
+        owner,
+        {
+            **cap,
+            "subgroup_id": subgroup["id"],
+            "lesson_format": "ONSITE",
+            "occurrences_per_cycle": 1,
+            "required_teacher_count": 1,
+        },
+    )
+    created(
+        api,
+        base + "/constraints",
+        owner,
+        {
+            "constraint_type": "MIN_START_TIME",
+            "scope": {"type": "GROUP", "id": group["id"]},
+            "parameters": {"time": "09:00"},
+        },
+    )
+    criteria = [{"criterion_type": "STUDENT_GAPS", "is_active": True, "priority": 1}]
+    assert (
+        api.put(
+            base + "/optimization-criteria", headers=owner, json={"criteria": criteria}
+        ).status_code
+        == 200
+    )
+    entry = {
+        "week": "ODD",
+        "weekday": "MONDAY",
+        "start_time": "10:00",
+        "end_time": "11:40",
+        "lesson_format": "ONSITE",
+        "workload_id": work["id"],
+        "room_id": room["id"],
+        "subject_name": "Физика",
+        "teachers": [{"teacher_id": teacher["id"], "display_name": "Петрова"}],
+    }
+    saved = upload(
+        api, owner, source, "SCHEDULE", "занятия.json", json.dumps([entry]).encode()
+    ).json()
+    sid = saved["schedule_ids"][0]
+    with container.uow() as uow:
+        schedule = uow.schedules.get(UUID(source), UUID(sid))
+        job_id = uuid4()
+        uow.jobs.add(
+            Job(
+                id=job_id,
+                project_id=UUID(source),
+                job_type=JobType.GENERATE,
+                status=JobStatus.COMPLETED,
+                result_options=ResultOptions(ResultMode.TOP_N, 2),
+                created_at=schedule.created_at,
+                started_at=schedule.created_at,
+                finished_at=schedule.created_at,
+            )
+        )
+        uow.schedules.add(
+            replace(
+                schedule,
+                job_id=job_id,
+                source=ScheduleSource.GENERATED,
+                id=uuid4(),
+                entries=tuple(replace(e, id=uuid4()) for e in schedule.entries),
+                result_index=2,
+                criterion_scores=(CriterionScore("STUDENT_GAPS", 12.5),),
+            )
+        )
+        generated_id = uuid4()
+        uow.schedules.add(
+            replace(
+                schedule,
+                job_id=job_id,
+                source=ScheduleSource.GENERATED,
+                id=generated_id,
+                entries=tuple(replace(e, id=uuid4()) for e in schedule.entries),
+                result_index=1,
+                criterion_scores=(CriterionScore("STUDENT_GAPS", 5.0),),
+            )
+        )
+        source_file = uow.files.get(UUID(source), UUID(saved["file"]["id"]))
+        source_project = uow.projects.get_owned(UUID(source), source_file.user_id)
+        uow.jobs.add_problem(job_id, load_validation_data(uow, source_project, for_processing=True))
+        uow.commit()
+    _, exported_schedule = export(
+        api, owner, source, scope="SCHEDULE", file_format="xlsx", schedule_id=str(generated_id)
+    )
+    _, content = export(api, owner, source, scope="PROJECT", file_format="json")
+    target = new_project(api, owner, "Пустой")
+    dst = "/projects/" + target
+    restored = upload(api, owner, target, "PROJECT", "архив.json", content).json()
+    assert restored["errors"] == [], restored
+    assert len(restored["schedule_ids"]) == 3 and sid not in restored["schedule_ids"]
+    assert api.get(dst, headers=owner).json()["name"] == "Осень — физика"
+    _, roundtrip = export(api, owner, target, scope="PROJECT", file_format="json")
+    a, b = archive_document(content), archive_document(roundtrip)
+    ids = {}
+    for kind in (
+        "subjects",
+        "groups",
+        "subgroups",
+        "teachers",
+        "rooms",
+        "streams",
+        "workloads",
+        "constraints",
+    ):
+        ids[a[kind][0]["id"]] = b[kind][0]["id"]
+    for doc in (a, b):
+        doc["schedules"].sort(key=lambda s: s["result_index"] or 0)
+    for old, new in zip(a["schedules"], b["schedules"]):
+        ids[old["id"]] = new["id"]
+        for old_entry, new_entry in zip(old["entries"], new["entries"]):
+            ids[old_entry["id"]] = new_entry["id"]
+    ids[a["jobs"][0]["job"]["id"]] = b["jobs"][0]["job"]["id"]
+    ids[source] = target
+    assert all(old != new for old, new in ids.items())
+    original_files = a.pop("files")
+    restored_files = b.pop("files")
+    text = json.dumps(a, ensure_ascii=False)
+    for old, new in ids.items():
+        text = text.replace(old, new)
+    assert json.loads(text) == b
+    assert any(s["criterion_scores"] == {"STUDENT_GAPS": 12.5} for s in b["schedules"])
+    generated = [s for s in b["schedules"] if s["source"] == "GENERATED"]
+    assert {s["job_id"] for s in generated} == {b["jobs"][0]["job"]["id"]}
+    assert len(generated) == 2
+    for original in original_files:
+        copied = next(f for f in restored_files if f["original_name"] == original["original_name"])
+        assert copied["id"] != original["id"]
+        assert copied["content"] == original["content"]
+        assert copied["schedule_id"] == ids[original["schedule_id"]]
+        assert copied["job_id"] == ids.get(original["job_id"])
+        downloaded = api.get("/files/" + copied["id"], headers=owner)
+        assert downloaded.status_code == 200
+        if original["file_format"] == "xlsx":
+            assert downloaded.content == exported_schedule
+    with container.uow() as uow:
+        assert uow.job_outbox.get_pending_for_update() is None
+    refused = upload(api, owner, target, "PROJECT", "архив.json", content).json()
+    assert refused["errors"] and refused["imported_count"] == 0
+    assert len(api.get(dst + "/groups", headers=owner).json()) == 1
+    # Ошибка возникает уже после создания групп, при записи следующего справочника.
+    bad = archive_document(content)
+    bad["subgroups"][0]["student_count"] = 25
+    empty = new_project(api, owner, "Пустой после ошибки")
+    failed = upload(api, owner, empty, "PROJECT", "ошибка.json", json.dumps(bad)).json()
+    assert failed["imported_count"] == 0 and failed["errors"], failed
+    assert api.get(f"/projects/{empty}/subjects", headers=owner).json() == []
+    assert api.get(f"/projects/{empty}", headers=owner).json()["name"] == "Пустой после ошибки"
+    assert api.get("/files/" + failed["file"]["id"], headers=owner).status_code == 200
+
+
+@pytest.mark.parametrize("extension", ["xlsx", "ods", "csv", "json"])
+def test_resource_mapping_across_file_formats(api, objects, extension):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    label = "Прикладная математика"
+    if extension == "json":
+        content = json.dumps({"rows": [{"дисциплина": label, "лишнее": "игнор"}]}).encode()
+        column = "дисциплина"
+    else:
+        entry = {
+            "week": "ODD",
+            "weekday": "MONDAY",
+            "start_time": "09:00",
+            "end_time": "10:40",
+            "subject_name": label,
+        }
+        saved = upload(api, owner, project, "SCHEDULE", "занятия.json", json.dumps([entry])).json()
+        _, content = export(
+            api,
+            owner,
+            project,
+            scope="SCHEDULE",
+            file_format=extension,
+            schedule_id=saved["schedule_ids"][0],
+        )
+        column = "subject_name"
+    data = upload(
+        api,
+        owner,
+        project,
+        "RESOURCE",
+        "данные." + extension,
+        content,
+        resource="subjects",
+        mapping=json.dumps({column: "name"}),
+    ).json()
+    assert data["errors"] == [] and data["imported_count"] == 1
+    assert api.get(f"/projects/{project}/subjects", headers=owner).json()[0]["name"] == label
+
+
+def test_invalid_archive_is_retained_and_foreign_project_is_hidden(api, objects):
+    owner, other = sign_in(api), sign_in(api, "another-owner@example.org")
+    project = new_project(api, owner)
+    body = {"scope": "PROJECT", "file_format": "json"}
+    path = f"/projects/{project}/exports"
+    assert api.post(path, headers=other, json=body).status_code == 404
+    assert api.post(path, headers=owner, json=dict(body, file_format="csv")).status_code == 415
+    assert (
+        api.post(path, headers=owner, json=dict(body, schedule_id=str(uuid4()))).status_code == 422
+    )
+    _, content = export(api, owner, project, **body)
+    corrupted = json.loads(content)
+    corrupted["version"] = 1000
+    data = upload(api, owner, project, "PROJECT", "версия.json", json.dumps(corrupted)).json()
+    assert data["imported_count"] == 0 and data["errors"][0]["field"] == "version"
+    assert api.get("/files/" + data["file"]["id"], headers=owner).status_code == 200
+    assert upload(api, other, project, "PROJECT", "архив.json", content).status_code == 404
+
+
+def test_commit_failure_preserves_file_and_does_not_leak_export(
+    api, container, objects, monkeypatch
+):
+    from app.infrastructure.persistence.uow import SqlUnitOfWork
+
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    file, original = export(api, owner, project, scope="PROJECT", file_format="json")
+    before = dict(objects)
+
+    def fail_commit(self):
+        raise RuntimeError("test-commit-error")
+
+    with monkeypatch.context() as change:
+        change.setattr(SqlUnitOfWork, "commit", fail_commit)
+        with pytest.raises(RuntimeError, match="test-commit-error"):
+            api.delete("/files/" + file["id"], headers=owner)
+        with pytest.raises(RuntimeError, match="test-commit-error"):
+            api.post(
+                f"/projects/{project}/exports",
+                headers=owner,
+                json={"scope": "PROJECT", "file_format": "json"},
+            )
+    assert dict(objects) == before
+    assert api.get("/files/" + file["id"], headers=owner).content == original
+    assert api.get(f"/projects/{project}/files", headers=owner).json() == [file]
+
+
+@pytest.mark.parametrize(
+    ("header", "row", "column"),
+    [
+        ('"Название; дисциплина",Количество', "Математика,25", "Название; дисциплина"),
+        ('"Название, дисциплина";Количество', "Математика;25", "Название, дисциплина"),
+        ('"Название;\nдисциплина",Количество', "Математика,25", "Название;\nдисциплина"),
+        ("Название, дисциплина;Количество", "Математика;25", "Название, дисциплина"),
+        ("Название; дисциплина,Количество", "Математика,25", "Название; дисциплина"),
+    ],
+)
+def test_csv_delimiter_respects_quoted_headers(api, objects, header, row, column):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    data = upload(
+        api,
+        owner,
+        project,
+        "RESOURCE",
+        "данные.csv",
+        f"{header}\n{row}\n".encode(),
+        resource="subjects",
+        mapping=json.dumps({column: "name"}),
+    ).json()
+    assert data["errors"] == [] and data["imported_count"] == 1
+    assert api.get(f"/projects/{project}/subjects", headers=owner).json()[0]["name"] == "Математика"
+
+
+@pytest.mark.parametrize("depth", [70, 1100])
+@pytest.mark.parametrize("mode", ["RESOURCE", "SCHEDULE"])
+def test_deep_json_cell_is_reported_without_losing_valid_rows(api, objects, depth, mode):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    nested = "[" * depth + "]" * depth
+    if mode == "RESOURCE":
+        content = (
+            f"name,student_count,availability\nПервая,2,[]\nБрак,2,{nested}\n"
+            "Последняя,3,[]\n"
+        )
+        fields = {"resource": "groups"}
+        field = "availability"
+    else:
+        content = (
+            "week,weekday,start_time,end_time,teachers\n"
+            f"ODD,MONDAY,09:00,10:40,[]\nODD,TUESDAY,09:00,10:40,{nested}\n"
+            "ODD,WEDNESDAY,09:00,10:40,[]\n"
+        )
+        fields = {}
+        field = "teachers"
+    data = upload(
+        api, owner, project, mode, "данные.csv", content.encode(), **fields
+    ).json()
+    assert data["imported_count"] == 2, data
+    assert [(issue["row"], issue["field"]) for issue in data["errors"]] == [(3, field)]
+    assert api.get("/files/" + data["file"]["id"], headers=owner).content == content.encode()
+
+
+@pytest.mark.parametrize(
+    ("mode", "parser", "fields"),
+    [
+        ("RESOURCE", "resource_rows", {"resource": "groups"}),
+        ("SCHEDULE", "parse_schedule", {}),
+        ("PROJECT", "prepare_project", {}),
+    ],
+)
+def test_upload_is_committed_before_parser_runs(
+    api, container, objects, monkeypatch, mode, parser, fields
+):
+    from app.api.routers import imports
+
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    content = b"[]"
+    group_path = f"/projects/{project}/groups"
+    if mode != "PROJECT":
+        created(api, group_path, owner, {"name": "Сохранённая", "student_count": 3})
+    before = api.get(group_path, headers=owner).json()
+
+    def fail_parse(*args):
+        with container.uow() as uow:
+            files = uow.files.list_in_project(UUID(project))
+            assert len(files) == 1
+            assert objects[files[0].object_key] == content
+        raise RuntimeError("test-parser-error")
+
+    monkeypatch.setattr(imports, parser, fail_parse)
+    with pytest.raises(RuntimeError, match="test-parser-error"):
+        upload(api, owner, project, mode, "данные.json", content, **fields)
+    history = api.get(f"/projects/{project}/files", headers=owner).json()
+    assert len(history) == 1 and history[0]["schedule_id"] is None
+    assert api.get("/files/" + history[0]["id"], headers=owner).content == content
+    assert api.get(group_path, headers=owner).json() == before
+
+
+def test_resource_changes_rollback_after_unexpected_parser_failure(
+    api, objects, monkeypatch
+):
+    from app.api.routers import imports
+
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    group_path = f"/projects/{project}/groups"
+    created(api, group_path, owner, {"name": "Сохранённая", "student_count": 3})
+    before = api.get(group_path, headers=owner).json()
+    content = b'[{"name":"new","student_count":2}]'
+    original_rows = imports.resource_rows
+
+    def fail_after_row(*args):
+        yield from original_rows(*args)
+        raise RuntimeError("test-parser-error")
+
+    monkeypatch.setattr(imports, "resource_rows", fail_after_row)
+    with pytest.raises(RuntimeError, match="test-parser-error"):
+        upload(api, owner, project, "RESOURCE", "данные.json", content, resource="groups")
+
+    assert api.get(group_path, headers=owner).json() == before
+    history = api.get(f"/projects/{project}/files", headers=owner).json()
+    assert len(history) == 1
+    assert api.get("/files/" + history[0]["id"], headers=owner).content == content
+
+
+def test_schedule_mapping_is_explicit_and_rejects_duplicate_targets(api, objects):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    content = json.dumps([{
+        "Неделя": "ODD", "День": "MONDAY", "Начало": "09:00", "Конец": "10:40",
+        "Название": "Верное", "subject_name": "Неверное",
+    }])
+    mapping = {
+        "Неделя": "week", "День": "weekday", "Начало": "start_time", "Конец": "end_time",
+        "Название": "subject_name",
+    }
+    result = upload(
+        api, owner, project, "SCHEDULE", "данные.json", content, mapping=json.dumps(mapping)
+    ).json()
+    assert result["errors"] == [] and result["imported_count"] == 1
+    schedule = api.get("/schedules/" + result["schedule_ids"][0], headers=owner).json()
+    assert schedule["entries"][0]["subject_name"] == "Верное"
+    mapping["subject_name"] = "subject_name"
+    response = upload(
+        api, owner, project, "SCHEDULE", "данные.json", content, mapping=json.dumps(mapping)
+    )
+    assert response.status_code == 422
+
+
+def test_invalid_criterion_score_key_returns_import_error(api, objects):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    _, content = export(api, owner, project, scope="PROJECT", file_format="json")
+    document = archive_document(content)
+    document["schedules"].append({
+        "id": str(uuid4()), "source": "IMPORTED", "job_id": None,
+        "created_at": "2026-01-01T10:00:00Z", "result_index": None,
+        "criterion_scores": {"STUDENT_GAPS\x00": 1.0}, "entries": [],
+    })
+    target = new_project(api, owner)
+    result = upload(api, owner, target, "PROJECT", "архив.json", json.dumps(document)).json()
+    assert result["imported_count"] == 0
+    assert result["errors"][0]["field"] == "criterion_scores"
+    assert api.get("/files/" + result["file"]["id"], headers=owner).status_code == 200
+
+
+def test_project_archive_rollback_removes_restored_objects_but_keeps_upload(
+    api, objects, monkeypatch
+):
+    owner = sign_in(api)
+    source = new_project(api, owner)
+    for name in ("Первая", "Вторая"):
+        data = upload(
+            api,
+            owner,
+            source,
+            "RESOURCE",
+            name + ".json",
+            json.dumps([{"name": name, "student_count": 2}]),
+            resource="groups",
+        ).json()
+        assert data["errors"] == []
+    _, content = export(api, owner, source, scope="PROJECT", file_format="json")
+    target = new_project(api, owner)
+    before = dict(objects)
+    put = objects.put
+    attempts = 0
+
+    def fail_restore(key, data, *, content_type):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 3:
+            raise RuntimeError("test-restore-file-error")
+        put(key, data, content_type=content_type)
+
+    monkeypatch.setattr(objects, "put", fail_restore)
+    with pytest.raises(RuntimeError, match="test-restore-file-error"):
+        upload(api, owner, target, "PROJECT", "архив.json", content)
+
+    assert api.get(f"/projects/{target}/groups", headers=owner).json() == []
+    files = api.get(f"/projects/{target}/files", headers=owner).json()
+    assert len(files) == 1
+    assert api.get("/files/" + files[0]["id"], headers=owner).content == content
+    assert len(objects) == len(before) + 1
+    assert all(objects[key] == value for key, value in before.items())
+
+
+def test_legacy_project_archive_is_still_supported(api, objects):
+    owner = sign_in(api)
+    source = new_project(api, owner)
+    _, content = export(api, owner, source, scope="PROJECT", file_format="json")
+    document = archive_document(content)
+    document["version"] = 1
+    del document["jobs"]
+    del document["files"]
+    document["schedules"].append({
+        "created_at": "2026-01-01T10:00:00Z",
+        "result_index": None,
+        "criterion_scores": None,
+        "entries": [],
+    })
+    target = new_project(api, owner)
+    result = upload(api, owner, target, "PROJECT", "архив.json", json.dumps(document)).json()
+    assert result["errors"] == [] and len(result["schedule_ids"]) == 1
+    schedule = api.get("/schedules/" + result["schedule_ids"][0], headers=owner).json()
+    assert schedule["source"] == "IMPORTED" and schedule["job_id"] is None
+
+
+def test_project_export_rejects_active_jobs(api, container, objects):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    with container.uow() as uow:
+        uow.jobs.add(
+            Job(
+                id=uuid4(),
+                project_id=UUID(project),
+                job_type=JobType.GENERATE,
+                status=JobStatus.QUEUED,
+                result_options=ResultOptions(),
+                created_at=container.clock.now(),
+            )
+        )
+        uow.commit()
+    response = api.post(
+        f"/projects/{project}/exports",
+        headers=owner,
+        json={"scope": "PROJECT", "file_format": "json"},
+    )
+    assert response.status_code == 409
+    assert objects == {}
+
+
+def test_project_archive_restores_job_input_and_diagnostics_for_new_owner(api, container, objects):
+    owner = sign_in(api)
+    recipient = sign_in(api, "recipient@example.org")
+    source = new_project(api, owner)
+    original = json.dumps([{
+        "week": "ODD", "weekday": "MONDAY", "start_time": "09:00", "end_time": "10:40",
+        "subject_name": "Алгебра",
+    }]).encode()
+    saved = upload(api, owner, source, "SCHEDULE", "занятия.json", original).json()
+    sid = UUID(saved["schedule_ids"][0])
+    orphan = uuid4()
+    with container.uow() as uow:
+        schedule = uow.schedules.get(UUID(source), sid)
+        entry = replace(schedule.entries[0], workload_id=orphan)
+        snapshot = replace(schedule, entries=(entry,))
+        job_id = uuid4()
+        uow.jobs.add(
+            Job(
+                id=job_id,
+                project_id=UUID(source),
+                job_type=JobType.REOPTIMIZE_MIN_CHANGES,
+                status=JobStatus.FAILED,
+                result_options=ResultOptions(),
+                created_at=schedule.created_at,
+                finished_at=schedule.created_at,
+                error_message="Ошибка расчёта",
+                existing=ExistingScheduleInput(schedule=snapshot, fixed_entry_ids=(entry.id,)),
+                diagnostics=(SolverDiagnostic("Удалённая нагрузка", workload_ids=(orphan,)),),
+            )
+        )
+        uow.commit()
+    _, content = export(api, owner, source, scope="PROJECT", file_format="json")
+    target = new_project(api, recipient)
+    result = upload(api, recipient, target, "PROJECT", "архив.json", content).json()
+    assert result["errors"] == []
+    with container.uow() as uow:
+        jobs = uow.jobs.list_in_project(UUID(target))
+        assert len(jobs) == 1
+        job = jobs[0]
+        assert job.id != job_id
+        assert job.status is JobStatus.FAILED and job.error_message == "Ошибка расчёта"
+        assert job.existing.schedule.id == UUID(result["schedule_ids"][0])
+        assert job.existing.schedule.project_id == UUID(target)
+        entry = job.existing.schedule.entries[0]
+        assert job.existing.fixed_entry_ids == (entry.id,)
+        assert entry.workload_id != orphan
+        assert job.diagnostics[0].workload_ids == (entry.workload_id,)
+        assert uow.job_outbox.get_pending_for_update() is None
+    files = api.get(f"/projects/{target}/files", headers=recipient).json()
+    copied = next(file for file in files if file["original_name"] == "занятия.json")
+    assert copied["schedule_id"] == result["schedule_ids"][0]
+    assert api.get("/files/" + copied["id"], headers=recipient).content == original
+    assert api.get("/files/" + copied["id"], headers=owner).status_code == 404
+
+
+def test_repeated_project_exports_share_content_and_restore_every_file(api, objects):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    original = json.dumps([{"name": "Математика" + "а" * 100, "student_count": 2}]).encode()
+    uploaded = upload(
+        api, owner, project, "RESOURCE", "данные.json", original, resource="groups"
+    ).json()
+    assert uploaded["errors"] == []
+    history = []
+    for _ in range(30):
+        file, content = export(api, owner, project, scope="PROJECT", file_format="json")
+        history.append((file, content))
+    last = history[-1][1]
+    document = json.loads(last)
+    assert document["version"] == 3
+    nodes = list(document["objects"].values())
+    assert sum(node["type"] == "state" for node in nodes) == 1
+    assert sum(node["type"] == "blob" for node in nodes) == 1
+    assert sum(node["type"] == "manifest" for node in nodes) == 30
+    assert len(last) < 1024 * 1024
+    target = new_project(api, owner)
+    restored = upload(api, owner, target, "PROJECT", "архив.json", last).json()
+    assert restored["errors"] == [], restored
+    files = api.get(f"/projects/{target}/files", headers=owner).json()
+    exports = [file for file in files if file["category"] == "EXPORT"]
+    assert len(exports) == 29
+    recovered = {
+        api.get("/files/" + file["id"], headers=owner).content for file in exports
+    }
+    assert recovered == {content for _, content in history[:-1]}
+    copied = next(file for file in files if file["original_name"] == "данные.json")
+    assert api.get("/files/" + copied["id"], headers=owner).content == original
+    _, again = export(api, owner, target, scope="PROJECT", file_format="json")
+    assert len(again) < 2 * len(last)
+
+
+def test_archive_object_checksum_failure_preserves_original(api, objects):
+    owner = sign_in(api)
+    source = new_project(api, owner)
+    _, content = export(api, owner, source, scope="PROJECT", file_format="json")
+    document = json.loads(content)
+    document["objects"][document["root"]]["files"].append({"object_id": "missing"})
+    target = new_project(api, owner)
+    corrupt = json.dumps(document).encode()
+    result = upload(api, owner, target, "PROJECT", "архив.json", corrupt).json()
+    assert result["imported_count"] == 0 and result["errors"][0]["field"] == "file"
+    assert api.get("/files/" + result["file"]["id"], headers=owner).content == corrupt

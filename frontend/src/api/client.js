@@ -252,7 +252,7 @@ export async function request(path, options = {}) {
   if (!response.ok) {
     throw await toApiError(response);
   }
-  return readBody(response);
+  return options.responseType === "blob" ? response.blob() : readBody(response);
 }
 
 export const api = {

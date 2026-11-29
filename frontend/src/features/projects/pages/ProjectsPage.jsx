@@ -26,6 +26,7 @@ export default function ProjectsPage() {
   const [projects, setProjects] = useState(null);
   const [loadError, setLoadError] = useState(null);
   const [creating, setCreating] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [deletion, setDeletion] = useState({ open: false, project: null });
   const navigate = useNavigate();
 
@@ -53,9 +54,14 @@ export default function ProjectsPage() {
         <Typography component="h1" variant="h4">
           Мои проекты
         </Typography>
-        <Button variant="contained" onClick={() => setCreating(true)}>
-          Создать проект
-        </Button>
+        <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+          <Button variant="outlined" onClick={() => { setRestoring(true); setCreating(true); }}>
+            Восстановить проект
+          </Button>
+          <Button variant="contained" onClick={() => { setRestoring(false); setCreating(true); }}>
+            Создать проект
+          </Button>
+        </Stack>
       </Stack>
 
       {loadError ? (
@@ -104,7 +110,9 @@ export default function ProjectsPage() {
         open={creating}
         onClose={() => setCreating(false)}
         // Новый проект сразу открывается: дальше пользователь заполняет его данные
-        onCreated={(project) => navigate(paths.project(project.id))}
+        onCreated={(project) => navigate(restoring
+          ? paths.restoreProject(project.id)
+          : paths.project(project.id))}
       />
       <DeleteProjectDialog
         open={deletion.open}

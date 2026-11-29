@@ -91,6 +91,7 @@ from app.application.scheduling.ports import JobProblemSource, JobStateStore, Sc
 from app.application.scheduling.processing import ProcessJob
 from app.application.scheduling.schedules import (
     GetSchedule,
+    ListSchedules,
     QueueScheduleProcessing,
     UpdateScheduleEntry,
     ValidateSchedule,
@@ -368,6 +369,9 @@ class Container:
 
     def get_generation_schedules(self) -> GetGenerationSchedules:
         return GetGenerationSchedules(uow=self.uow())
+
+    def list_schedules(self) -> ListSchedules:
+        return ListSchedules(uow=self.uow())
 
     def get_schedule(self) -> GetSchedule:
         return GetSchedule(uow=self.uow())

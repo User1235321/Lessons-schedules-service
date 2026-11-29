@@ -1,127 +1,150 @@
 import { useRef, useState } from "react";
-import { Alert, Box, Button, Checkbox, FormControlLabel, Stack, TextField, Typography } from "@mui/material";
-import { Link as RouterLink } from "react-router";
+import {
+  Alert, Box, Button, Checkbox, FormControlLabel, MenuItem, Stack, TextField, Typography
+} from "@mui/material";
 
-import { paths } from "../../../app/paths.js";
 import { useAuth } from "../../auth/AuthProvider.jsx";
 import { rememberSchedules } from "../../schedule-viewer/scheduleHistory.js";
-import { importSchedule } from "../api.js";
+import { importProject, importResources, importSchedule, previewImport } from "../api.js";
+import { createResourceMapping, fileError, initialMapping, resources } from "../importModel.js";
 import { createScheduleMapping, scheduleFields } from "../scheduleMapping.js";
+import ColumnMapping from "./ColumnMapping.jsx";
+import ImportResult from "./ImportResult.jsx";
 
-function ImportResult({ result, projectId }) {
-  return (
-    <Stack spacing={1}>
-      <Alert severity={result.errors.length || !result.schedule_ids.length ? "warning" : "success"}>
-        Импортировано занятий: {result.imported_count}
-      </Alert>
-      {result.errors.length > 0 && (
-        <Alert severity="error">
-          <Typography>Ошибки импорта:</Typography>
-          <ul>
-            {result.errors.map((issue, index) => (
-              <li key={index}>
-                {[issue.row == null ? "Файл" : `Строка ${issue.row}`, issue.field, issue.message].filter(Boolean).join(" · ")}
-              </li>
-            ))}
-          </ul>
-        </Alert>
-      )}
-      {result.validation?.conflicts.length > 0 && (
-        <Alert severity="warning">
-          Обнаружено конфликтов: {result.validation.conflicts.length}
-          <ul>{result.validation.conflicts.map((item, index) => <li key={index}>{item.message}</li>)}</ul>
-          Расписание сохранено и доступно для редактирования.
-        </Alert>
-      )}
-      {result.schedule_ids.map((id) => (
-        <Stack key={id} direction="row" spacing={1}>
-          <Button component={RouterLink} to={paths.schedule(projectId, id)} variant="contained">Открыть расписание</Button>
-          <Button component={RouterLink} to={paths.scheduleEdit(projectId, id)}>Редактировать расписание</Button>
-        </Stack>
-      ))}
-    </Stack>
-  );
-}
+const modes = [["SCHEDULE", "Расписание"], ["RESOURCE", "Ресурсы"], ["PROJECT", "Полный проект"]];
+const labels = { SCHEDULE: "Импортировать расписание", RESOURCE: "Импортировать ресурсы", PROJECT: "Восстановить проект" };
 
-export default function ScheduleImportForm({ projectId }) {
+export default function ScheduleImportForm({ projectId, onImported, onBusyChange, initialMode = "SCHEDULE" }) {
   const { user } = useAuth();
+  const [mode, setMode] = useState(initialMode);
+  const [resource, setResource] = useState("subjects");
   const [file, setFile] = useState(null);
   const [customMapping, setCustomMapping] = useState(false);
+  const [preview, setPreview] = useState(null);
   const [columns, setColumns] = useState({});
-  const [submitting, setSubmitting] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
   const pending = useRef(false);
 
-  async function submit(event) {
-    event.preventDefault();
+  function resetMapping() {
+    setPreview(null);
+    setColumns({});
+    setCustomMapping(false);
+    setConfirmed(false);
+    setResult(null);
+    setError(null);
+  }
+
+  async function perform(action, operation) {
     if (pending.current) return;
     setError(null);
     setResult(null);
-    if (!file || !/\.(xlsx|ods|csv|json)$/i.test(file.name)) {
-      setError("Выберите файл XLSX, ODS, CSV или JSON.");
-      return;
-    }
-    if (file.size > 16 * 1024 * 1024) {
-      setError("Размер файла превышает 16 МиБ.");
+    const invalid = fileError(file, mode);
+    if (invalid) {
+      setError(invalid);
       return;
     }
     pending.current = true;
-    setSubmitting(true);
+    setBusy(action);
+    onBusyChange(true);
     try {
-      const mapping = customMapping ? createScheduleMapping(columns) : {};
-      const response = await importSchedule(projectId, file, mapping);
-      rememberSchedules(user.id, projectId, response.schedule_ids.map((id) => ({
-        id, project_id: projectId.toLowerCase(), source: "IMPORTED", result_index: null
-      })));
-      setResult(response);
+      await operation();
     } catch (failure) {
       setError(failure.message);
     } finally {
       pending.current = false;
-      setSubmitting(false);
+      setBusy(null);
+      onBusyChange(false);
     }
   }
 
+  function loadPreview() {
+    return perform("preview", async () => {
+      const data = await previewImport(projectId, file, mode, resource);
+      setPreview(data);
+      setColumns(initialMapping(data));
+      setCustomMapping(true);
+    });
+  }
+
+  function submit(event) {
+    event.preventDefault();
+    return perform("import", async () => {
+      let response;
+      if (mode === "PROJECT") {
+        if (!confirmed) throw new Error("Подтвердите восстановление в пустой проект.");
+        response = await importProject(projectId, file);
+      } else if (mode === "RESOURCE") {
+        const mapping = preview ? createResourceMapping(columns) : {};
+        response = await importResources(projectId, file, resource, mapping);
+      } else {
+        const mapping = customMapping ? createScheduleMapping(columns) : {};
+        response = await importSchedule(projectId, file, mapping);
+      }
+      if (mode === "SCHEDULE") rememberSchedules(user.id, projectId, response.schedule_ids.map((id) => ({
+        id, project_id: projectId.toLowerCase(), source: "IMPORTED", result_index: null
+      })));
+      setResult(response);
+      if (mode === "PROJECT" && !response.errors.length && response.imported_count) setConfirmed(false);
+      await onImported?.(response, mode);
+    });
+  }
+
+  const showMapping = mode === "RESOURCE" ? Boolean(preview) : mode === "SCHEDULE" && customMapping;
   return (
     <Stack spacing={2} component="form" onSubmit={submit}>
-      <Typography component="h3" variant="h6">Загрузка существующего расписания</Typography>
+      <Typography component="h3" variant="h6">Импорт данных</Typography>
+      <TextField select label="Тип импорта" value={mode} disabled={Boolean(busy)} size="small"
+        onChange={(event) => { setMode(event.target.value); setFile(null); resetMapping(); }}>
+        {modes.map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
+      </TextField>
+      {mode === "RESOURCE" && (
+        <TextField select label="Тип ресурса" value={resource} disabled={Boolean(busy)} size="small"
+          onChange={(event) => { setResource(event.target.value); resetMapping(); }}>
+          {resources.map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
+        </TextField>
+      )}
       <Typography color="text.secondary">
-        Поддерживаются XLSX, ODS, CSV и JSON до 16 МиБ. Для таблиц первая строка содержит имена столбцов.
-        Обязательны неделя (ODD или EVEN), день (например, MONDAY), начало и окончание (ЧЧ:ММ).
-        Остальные поля можно оставить пустыми.
+        {mode === "PROJECT" ? "Выберите JSON-архив проекта до 16 МиБ. Восстановление возможно только в пустой проект."
+          : "Поддерживаются XLSX, ODS, CSV и JSON до 16 МиБ. Для таблиц первая строка содержит имена столбцов."}
       </Typography>
       <Box>
-        <input aria-label="Файл расписания" type="file" accept=".xlsx,.ods,.csv,.json" disabled={submitting}
-          onChange={(event) => {
-            setFile(event.target.files[0] ?? null);
-            setResult(null);
-            setError(null);
-          }} />
+        <input key={mode} aria-label={mode === "SCHEDULE" ? "Файл расписания" : "Файл импорта"}
+          type="file" accept={mode === "PROJECT" ? ".json" : ".xlsx,.ods,.csv,.json"} disabled={Boolean(busy)}
+          onChange={(event) => { setFile(event.target.files[0] ?? null); resetMapping(); }} />
       </Box>
-      <FormControlLabel control={<Checkbox checked={customMapping} disabled={submitting}
-        onChange={(event) => setCustomMapping(event.target.checked)} />} label="Сопоставить столбцы вручную" />
-      {customMapping ? (
-        <Stack spacing={1} sx={{ maxWidth: 520 }}>
-          <Typography color="text.secondary" variant="body2">
-            Введите точные имена столбцов или ключей JSON. Поля без сопоставления не импортируются.
-          </Typography>
-          {scheduleFields.map(([field, label, required]) => (
-            <TextField key={field} label={label} required={Boolean(required)} disabled={submitting}
-              value={columns[field] ?? ""} placeholder={field} size="small"
-              onChange={(event) => setColumns((current) => ({ ...current, [field]: event.target.value }))} />
-          ))}
-        </Stack>
-      ) : (
+      {mode !== "PROJECT" && (
+        <Box><Button variant="outlined" disabled={!file || Boolean(busy)} onClick={loadPreview}>
+          {busy === "preview" ? "Чтение…" : "Получить колонки файла"}
+        </Button></Box>
+      )}
+      {mode === "SCHEDULE" && (
+        <FormControlLabel control={<Checkbox checked={customMapping} disabled={Boolean(busy)}
+          onChange={(event) => setCustomMapping(event.target.checked)} />} label="Сопоставить столбцы вручную" />
+      )}
+      {showMapping && <ColumnMapping mode={mode} preview={preview} columns={columns} disabled={Boolean(busy)}
+        onChange={(field, column) => setColumns((current) => ({ ...current, [field]: column }))} />}
+      {mode === "RESOURCE" && !preview && (
+        <Typography color="text.secondary" variant="body2">
+          Можно импортировать файл с именами полей системы без предпросмотра. Для выбора полей и сопоставления получите колонки файла.
+          При ошибке разбора исходный файл остаётся в истории после попытки импорта.
+        </Typography>
+      )}
+      {mode === "SCHEDULE" && !customMapping && (
         <Typography color="text.secondary" variant="body2">
           Без сопоставления используются имена полей системы: {scheduleFields.map(([field]) => field).join(", ")}.
         </Typography>
       )}
+      {mode === "PROJECT" && <FormControlLabel control={<Checkbox checked={confirmed} disabled={Boolean(busy)}
+        onChange={(event) => setConfirmed(event.target.checked)} />} label="Подтверждаю восстановление в пустой проект" />}
       {error && <Alert severity="error">{error}</Alert>}
-      <Box><Button type="submit" variant="contained" disabled={!file || submitting}>
-        {submitting ? "Загрузка…" : "Импортировать расписание"}
+      <Box><Button type="submit" variant="contained" disabled={!file || Boolean(busy)
+        || (mode === "PROJECT" && !confirmed)}>
+        {busy === "import" ? "Загрузка…" : labels[mode]}
       </Button></Box>
-      {result && <ImportResult result={result} projectId={projectId} />}
+      {result && <ImportResult result={result} projectId={projectId} mode={mode} />}
     </Stack>
   );
 }

@@ -1,4 +1,4 @@
-from datetime import time
+from datetime import datetime, time
 from typing import Literal, Self
 from uuid import UUID
 
@@ -44,6 +44,17 @@ class ScheduleEntryResponse(BaseModel):
     @field_serializer("start_time", "end_time")
     def serialize_time(self, value: time) -> str:
         return value.strftime("%H:%M")
+
+
+class ScheduleSummaryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    project_id: UUID
+    source: ScheduleSource
+    job_id: UUID | None
+    result_index: int | None
+    created_at: datetime
 
 
 class ScheduleResponse(BaseModel):

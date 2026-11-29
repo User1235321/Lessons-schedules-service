@@ -74,6 +74,14 @@ describe("request", () => {
     expect(init.headers.Authorization).toBe("Bearer token-1");
   });
 
+  it("downloads a binary response without converting it to text", async () => {
+    setAccessToken("token-1");
+    fetchMock.mockResolvedValueOnce(new Response(new Uint8Array([0, 255, 128]), { status: 200 }));
+    const result = await api.get("/files/f1", { responseType: "blob" });
+    expect(Array.from(new Uint8Array(await result.arrayBuffer()))).toEqual([0, 255, 128]);
+    expect(call(0).init.headers.Authorization).toBe("Bearer token-1");
+  });
+
   it("returns null for 204 No Content", async () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
 

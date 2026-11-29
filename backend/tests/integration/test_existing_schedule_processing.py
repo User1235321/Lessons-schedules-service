@@ -1,5 +1,5 @@
-from dataclasses import replace
 import json
+from dataclasses import replace
 from unittest.mock import Mock
 from uuid import UUID, uuid4
 

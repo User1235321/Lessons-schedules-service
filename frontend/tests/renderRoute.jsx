@@ -99,7 +99,7 @@ export function stubBackend({
 
   const fetchMock = vi.fn(async (url, init = {}) => {
     const method = init.method ?? "GET";
-    const body = init.body ? JSON.parse(init.body) : null;
+    const body = init.body instanceof FormData ? init.body : init.body ? JSON.parse(init.body) : null;
 
     if (url === "/api/auth/password-reset/request" && method === "POST") {
       return json(202, { message: "Если аккаунт с таким адресом существует, мы отправим письмо для восстановления пароля." });

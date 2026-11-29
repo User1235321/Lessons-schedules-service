@@ -5,7 +5,7 @@ import { LESSON_FORMATS, WEEKDAYS, WEEKS } from "../project-editor/intervals.js"
 import { useResourceForm } from "../project-editor/useResourceForm.js";
 
 const storedRoom = "stored-room";
-const teacherKey = (item) => item.teacher_id ?? `name:${item.display_name}`;
+const teacherKey = (item) => typeof item === "string" ? `name:${item}` : item.teacher_id ?? `name:${item.display_name}`;
 
 function entryChanges(entry, values) {
   const changes = {};
@@ -18,10 +18,9 @@ function entryChanges(entry, values) {
   } else if (values.lesson_format !== "REMOTE") {
     const originalRoom = entry.room_id ?? (entry.room_name ? storedRoom : "");
     if (values.room === storedRoom) {
-      const name = values.roomName.trim() || null;
-      if (originalRoom !== storedRoom || name !== (entry.room_name ?? null)) {
+      if (originalRoom !== storedRoom || values.roomName !== (entry.room_name ?? "")) {
         changes.room_id = null;
-        changes.room_name = name;
+        changes.room_name = values.roomName.trim() || null;
       }
     } else if (values.room !== originalRoom) {
       changes.room_id = values.room || null;
@@ -46,12 +45,12 @@ export default function EntryDialog({ entry, rooms, teachers, imported = false, 
       teachers: entry.teachers
     },
     errorAliases: { room_id: "room", room_name: "roomName" },
-    validate: ({ start_time, end_time, room, roomName }) => {
+    validate: ({ start_time, end_time, lesson_format, room, roomName }) => {
       const errors = {};
       if (!start_time) errors.start_time = "Укажите время начала";
       if (!end_time) errors.end_time = "Укажите время окончания";
       else if (start_time && end_time <= start_time) errors.end_time = "Окончание должно быть позже начала";
-      if (imported && room === storedRoom && !roomName.trim()) errors.roomName = "Укажите аудиторию";
+      if (imported && lesson_format !== "REMOTE" && room === storedRoom && !roomName.trim()) errors.roomName = "Укажите аудиторию";
       return errors;
     },
     onSubmit: (values) => onSave(entryChanges(entry, values))

@@ -32,6 +32,23 @@ describe("Импорт расписания", () => {
     expect(request.body.get("mapping")).toBeNull();
   });
 
+  it("передаёт ручное сопоставление колонок в запросе", async () => {
+    const { user, fetchMock } = renderRoute("/projects/42/files");
+    const fallback = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((path, init) => path === "/api/projects/42/imports"
+      ? Promise.resolve(Response.json({ imported_count: 0, schedule_ids: [], errors: [], validation: null }))
+      : fallback(path, init));
+    await user.upload(await screen.findByLabelText("Файл расписания"), new File(["data"], "schedule.csv"));
+    await user.click(screen.getByRole("checkbox", { name: "Сопоставить столбцы вручную" }));
+    for (const [label, value] of [["Неделя", "Нед"], ["День", "Д"], ["Начало", "С"], ["Окончание", "По"]]) {
+      await user.type(screen.getByRole("textbox", { name: new RegExp(label) }), value);
+    }
+    await user.click(screen.getByRole("button", { name: "Импортировать расписание" }));
+    await screen.findByText("Импортировано занятий: 0");
+    const request = fetchMock.mock.calls.find(([path]) => path === "/api/projects/42/imports")[1];
+    expect(JSON.parse(request.body.get("mapping"))).toEqual({ Нед: "week", Д: "weekday", С: "start_time", По: "end_time" });
+  });
+
   it("сопоставляет только выбранные поля и не допускает повторения столбцов", () => {
     const columns = { week: "Неделя", weekday: "День", start_time: "С", end_time: "По" };
     expect(createScheduleMapping(columns)).toEqual({ Неделя: "week", День: "weekday", С: "start_time", По: "end_time" });

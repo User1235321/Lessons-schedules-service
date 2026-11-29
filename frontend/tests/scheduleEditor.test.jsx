@@ -1,5 +1,5 @@
-import { act, fireEvent, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { renderRoute } from "./renderRoute.jsx";
 
@@ -14,10 +14,10 @@ const teachers = [{ id: "staff", full_name: "Иванов" }];
 const base = "/api/schedules/s-1";
 const url = "/projects/42/schedules/s-1/edit";
 
-function openEditor(entries = [first, second]) {
-  const result = renderRoute(url, undefined, { resources: { rooms, teachers } });
+function openEditor(entries = [first, second], options = {}) {
+  const result = renderRoute(url, undefined, { resources: options.resources ?? { rooms, teachers } });
   const fallback = result.fetchMock.getMockImplementation();
-  const schedule = { id: "s-1", project_id: "42", entries: structuredClone(entries) };
+  const schedule = { id: "s-1", project_id: "42", source: options.source, entries: structuredClone(entries) };
   function conflicts() {
     const [a, b] = schedule.entries;
     return a && b && a.weekday === b.weekday && a.room_id && a.room_id === b.room_id
@@ -135,5 +135,103 @@ describe("Повторная проверка расписания", () => {
     await user.click(screen.getByRole("button", { name: "Проверить расписание" }));
     expect(screen.queryByText(/Не удалось проверить расписание/)).toBeNull();
     expect(fetchMock.mock.calls.filter(([, init]) => init.method === "PATCH")).toHaveLength(1);
+  });
+});
+
+const processingKey = "schedule-processing-job:u-1:42:s-1";
+
+afterEach(() => {
+  sessionStorage.removeItem(processingKey);
+  sessionStorage.removeItem("generation-job:42");
+});
+
+describe("Обработка существующего расписания", () => {
+  function mockProcessing(fetchMock, status = "QUEUED", diagnostics = [], results = []) {
+    const fallback = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((path, init = {}) => {
+      if ([base + "/reoptimize", base + "/auto-repair"].includes(path) && init.method === "POST") {
+        return Promise.resolve(Response.json({ job_id: "processing-1", status: "QUEUED" }, { status: 202 }));
+      }
+      if (path === "/api/generation-jobs/processing-1") {
+        return Promise.resolve(Response.json({
+          id: "processing-1", project_id: "42", job_type: "AUTO_REPAIR",
+          status, progress: status === "COMPLETED" ? 100 : null, diagnostics
+        }));
+      }
+      if (path === "/api/generation-jobs/processing-1/schedules") {
+        return Promise.resolve(Response.json(results));
+      }
+      if (path === "/api/generation-jobs/processing-1/cancel") {
+        return Promise.resolve(Response.json({ id: "processing-1", status: "CANCELLED" }));
+      }
+      return fallback(path, init);
+    });
+  }
+
+  it.each([
+    ["Полная оптимизация", "FULL"],
+    ["Оптимизация с минимизацией изменений", "MIN_CHANGES"]
+  ])("запускает режим %s и не смешивает его с генерацией", async (label, mode) => {
+    const { user, fetchMock } = openEditor();
+    mockProcessing(fetchMock);
+    sessionStorage.setItem("generation-job:42", "other-job");
+    await user.click(await screen.findByRole("button", { name: label }));
+    expect(await screen.findByText("В очереди")).toBeTruthy();
+    const request = fetchMock.mock.calls.find(([path]) => path === base + "/reoptimize")[1];
+    expect(JSON.parse(request.body)).toEqual({ mode });
+    expect(sessionStorage.getItem(processingKey)).toBe("processing-1");
+    expect(sessionStorage.getItem("generation-job:42")).toBe("other-job");
+    expect(screen.getByRole("button", { name: label }).disabled).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Отменить расчёт" }));
+    expect(await screen.findByText("Расчёт отменён.")).toBeTruthy();
+  });
+
+  it("передаёт независимые фиксации для разных занятий после сохранения изменений", async () => {
+    const { user, fetchMock } = openEditor();
+    mockProcessing(fetchMock);
+    const dialog = await edit(user);
+    await user.selectOptions(dialog.getByLabelText("День"), "WEDNESDAY");
+    await user.click(dialog.getByRole("button", { name: "Сохранить" }));
+    await screen.findByText("Изменения сохранены.");
+    await user.click(screen.getByRole("checkbox", { name: "Зафиксировать день · Физика" }));
+    await user.click(screen.getByRole("checkbox", { name: "Зафиксировать время · Алгебра" }));
+    await user.click(screen.getByRole("button", { name: "Автоматическая корректировка" }));
+    await screen.findByText("В очереди");
+    const request = fetchMock.mock.calls.find(([path]) => path === base + "/auto-repair")[1];
+    expect(JSON.parse(request.body)).toEqual({
+      pins: [{ entry_id: "one", fields: ["DAY"] }, { entry_id: "two", fields: ["TIME"] }]
+    });
+  });
+
+  it("восстанавливает завершённое задание и предоставляет ссылку на результат", async () => {
+    sessionStorage.setItem(processingKey, "processing-1");
+    const { fetchMock } = openEditor();
+    mockProcessing(fetchMock, "COMPLETED", [], [
+      { id: "new-schedule", project_id: "42", job_id: "processing-1", source: "GENERATED", result_index: 1 }
+    ]);
+    const link = await screen.findByRole("link", { name: "Открыть расписание" });
+    expect(link.getAttribute("href")).toBe("/projects/42/schedules/new-schedule");
+    expect(fetchMock.mock.calls.some(([path]) => path === "/api/generation-jobs/processing-1")).toBe(true);
+  });
+
+  it("отображает диагностику, если решение отсутствует", async () => {
+    sessionStorage.setItem(processingKey, "processing-1");
+    const { fetchMock } = openEditor();
+    mockProcessing(fetchMock, "COMPLETED", [{ message: "Фиксации несовместимы" }]);
+    expect(await screen.findByText("Фиксации несовместимы")).toBeTruthy();
+    await waitFor(() => expect(screen.getByText("Допустимое расписание не найдено.")).toBeTruthy());
+    expect(screen.queryByRole("link", { name: "Открыть расписание" })).toBeNull();
+  });
+
+  it("разрешает редактировать импорт без справочников и не требует заполнения необязательных полей", async () => {
+    const entry = { ...first, room_id: null, room_name: null, lesson_format: null, teachers: [] };
+    const { user, fetchMock } = openEditor([entry], { source: "IMPORTED", resources: {} });
+    await screen.findByText(/Проверка учитывает только доступные исходные данные/);
+    const dialog = await edit(user);
+    await user.selectOptions(dialog.getByLabelText("День"), "WEDNESDAY");
+    await user.click(dialog.getByRole("button", { name: "Сохранить" }));
+    await screen.findByText("Изменения сохранены.");
+    const request = fetchMock.mock.calls.find(([, init]) => init.method === "PATCH")[1];
+    expect(JSON.parse(request.body)).toEqual({ weekday: "WEDNESDAY" });
   });
 });

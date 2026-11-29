@@ -8,6 +8,7 @@ import LoadingState from "../../../components/LoadingState.jsx";
 import { resourceApi } from "../../project-editor/api.js";
 import EntryTable from "../EntryTable.jsx";
 import EntryDialog from "../EntryDialog.jsx";
+import ScheduleProcessingPanel from "../ScheduleProcessingPanel.jsx";
 import { scheduleEditorApi } from "../api.js";
 
 function Editor({ projectId, scheduleId }) {
@@ -16,6 +17,7 @@ function Editor({ projectId, scheduleId }) {
   const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState(null);
   const [saved, setSaved] = useState(false);
+  const [pins, setPins] = useState({});
   const [conflicts, setConflicts] = useState(null);
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState(null);
@@ -47,7 +49,7 @@ function Editor({ projectId, scheduleId }) {
       ]);
       if (controller.signal.aborted) return;
       if (schedule.project_id !== projectId.toLowerCase()) throw new Error("Расписание не найдено в этом проекте.");
-      setData({ entries: schedule.entries, rooms, teachers });
+      setData({ entries: schedule.entries, rooms, teachers, source: schedule.source });
     }
     load().catch((error) => { if (!controller.signal.aborted) setLoadError(error); });
     return () => controller.abort();
@@ -63,6 +65,19 @@ function Editor({ projectId, scheduleId }) {
     setEditing(null);
     setSaved(true);
   }
+
+  function togglePin(id, field) {
+    setPins((current) => {
+      const fields = current[id] ?? [];
+      return {
+        ...current,
+        [id]: fields.includes(field) ? fields.filter((item) => item !== field) : [...fields, field]
+      };
+    });
+  }
+
+  const selectedPins = Object.entries(pins).filter(([, fields]) => fields.length)
+    .map(([entry_id, fields]) => ({ entry_id, fields }));
 
   return (
     <Stack spacing={2} sx={{ py: 2 }}>
@@ -84,21 +99,27 @@ function Editor({ projectId, scheduleId }) {
               <Typography role="status">Конфликтов нет.</Typography>
             )}
           </Stack>
+          {data.source === "IMPORTED" && (
+            <Typography variant="body2" color="text.secondary">
+              Проверка учитывает только доступные исходные данные. Отсутствие конфликтов не гарантирует полноту расписания.
+            </Typography>
+          )}
           {checkError && <Alert severity="error">Не удалось проверить расписание. {checkError.message}</Alert>}
           {conflicts?.length > 0 && (
-            <Alert severity="warning">
+            <Alert severity="error">
               Обнаружено конфликтов: {conflicts.length}
               {conflicts.filter((item) => !item.entry_ids.length).map((item, index) =>
                 <div key={index}>{item.message}</div>)}
             </Alert>
           )}
           {data.entries.length === 0 ? <Typography>В расписании пока нет занятий.</Typography> : (
-            <EntryTable entries={entries} conflicts={conflicts} onEdit={(item) => {
+            <EntryTable entries={entries} conflicts={conflicts} pins={pins} onTogglePin={togglePin} onEdit={(item) => {
               setSaved(false);
               setEditing(item);
             }} />
           )}
-          {editing && <EntryDialog key={editing.id} entry={editing} rooms={data.rooms} teachers={data.teachers}
+          <ScheduleProcessingPanel projectId={projectId} scheduleId={scheduleId} pins={selectedPins} disabled={Boolean(editing)} />
+          {editing && <EntryDialog key={editing.id} entry={editing} rooms={data.rooms} teachers={data.teachers} imported={data.source === "IMPORTED"}
             onSave={save} onClose={() => setEditing(null)} />}
         </>
       )}
@@ -108,5 +129,5 @@ function Editor({ projectId, scheduleId }) {
 
 export default function ScheduleEditorPage() {
   const { projectId, scheduleId } = useParams();
-  return <Editor key={scheduleId} projectId={projectId} scheduleId={scheduleId} />;
+  return <Editor key={`${projectId}:${scheduleId}`} projectId={projectId} scheduleId={scheduleId} />;
 }

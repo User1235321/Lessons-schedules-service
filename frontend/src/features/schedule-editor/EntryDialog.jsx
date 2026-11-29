@@ -10,20 +10,29 @@ const teacherKey = (item) => item.teacher_id ?? `name:${item.display_name}`;
 function entryChanges(entry, values) {
   const changes = {};
   for (const field of ["week", "weekday", "start_time", "end_time", "lesson_format"]) {
-    if ((entry[field] ?? "") !== values[field]) changes[field] = values[field];
+    if ((entry[field] ?? "") !== values[field]) changes[field] = values[field] || null;
   }
   if (values.lesson_format === "REMOTE" && changes.lesson_format) {
     changes.room_id = null;
     changes.room_name = null;
-  } else if (values.room !== (entry.room_id ?? (entry.room_name ? storedRoom : ""))) {
-    changes.room_id = values.room || null;
-    if (!changes.room_id) changes.room_name = null;
+  } else if (values.lesson_format !== "REMOTE") {
+    const originalRoom = entry.room_id ?? (entry.room_name ? storedRoom : "");
+    if (values.room === storedRoom) {
+      const name = values.roomName.trim() || null;
+      if (originalRoom !== storedRoom || name !== (entry.room_name ?? null)) {
+        changes.room_id = null;
+        changes.room_name = name;
+      }
+    } else if (values.room !== originalRoom) {
+      changes.room_id = values.room || null;
+      if (!changes.room_id) changes.room_name = null;
+    }
   }
   if (values.teachers !== entry.teachers) changes.teachers = values.teachers;
   return changes;
 }
 
-export default function EntryDialog({ entry, rooms, teachers, onSave, onClose }) {
+export default function EntryDialog({ entry, rooms, teachers, imported = false, onSave, onClose }) {
   const form = useResourceForm({
     open: true,
     initialValues: {
@@ -33,14 +42,16 @@ export default function EntryDialog({ entry, rooms, teachers, onSave, onClose })
       end_time: entry.end_time,
       lesson_format: entry.lesson_format ?? "",
       room: entry.room_id ?? (entry.room_name ? storedRoom : ""),
+      roomName: entry.room_name ?? "",
       teachers: entry.teachers
     },
-    errorAliases: { room_id: "room", room_name: "room" },
-    validate: ({ start_time, end_time }) => {
+    errorAliases: { room_id: "room", room_name: "roomName" },
+    validate: ({ start_time, end_time, room, roomName }) => {
       const errors = {};
       if (!start_time) errors.start_time = "Укажите время начала";
       if (!end_time) errors.end_time = "Укажите время окончания";
       else if (start_time && end_time <= start_time) errors.end_time = "Окончание должно быть позже начала";
+      if (imported && room === storedRoom && !roomName.trim()) errors.roomName = "Укажите аудиторию";
       return errors;
     },
     onSubmit: (values) => onSave(entryChanges(entry, values))
@@ -86,17 +97,21 @@ export default function EntryDialog({ entry, rooms, teachers, onSave, onClose })
       {values.lesson_format !== "REMOTE" && (
         <TextField select label="Аудитория" slotProps={native} {...field("room")}>
           <option value="">Не назначена</option>
-          {(originalRoomMissing || (!entry.room_id && entry.room_name)) &&
-            <option value={entry.room_id ?? storedRoom}>{entry.room_name || entry.room_id}</option>}
+          {originalRoomMissing && <option value={entry.room_id}>{entry.room_name || entry.room_id}</option>}
+          {(imported || (!entry.room_id && entry.room_name)) &&
+            <option value={storedRoom}>{imported ? "Указать вручную" : entry.room_name}</option>}
           {rooms.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}
         </TextField>
       )}
-      <Autocomplete multiple filterSelectedOptions options={options} value={values.teachers}
-        disabled={submitting} getOptionLabel={(item) => item.display_name} getOptionKey={teacherKey}
+      {imported && values.lesson_format !== "REMOTE" && values.room === storedRoom &&
+        <TextField label="Название аудитории" {...field("roomName")} />}
+      <Autocomplete multiple freeSolo={imported} filterSelectedOptions options={options} value={values.teachers}
+        disabled={submitting} getOptionLabel={(item) => typeof item === "string" ? item : item.display_name} getOptionKey={teacherKey}
         isOptionEqualToValue={(a, b) => teacherKey(a) === teacherKey(b)}
-        onChange={(_, next) => setValue("teachers", next)}
+        onChange={(_, next) => setValue("teachers", next.map((item) => typeof item === "string"
+          ? { teacher_id: null, display_name: item.trim() } : item).filter((item) => item.display_name))}
         renderInput={(params) => <TextField {...params} label="Преподаватели"
-          error={Boolean(errors.teachers)} helperText={errors.teachers} />} />
+          error={Boolean(errors.teachers)} helperText={errors.teachers ?? (imported ? "Введите имя и нажмите Enter, если преподавателя нет в справочнике" : undefined)} />} />
     </ResourceFormDialog>
   );
 }

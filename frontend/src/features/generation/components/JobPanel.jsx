@@ -93,6 +93,12 @@ export default function JobPanel({
       </Stack>
 
       {isFinal(job.status) ? <Outcome job={job} /> : <Progress job={job} />}
+      {job.diagnostics?.length > 0 && (
+        <Alert severity="warning" sx={{ mt: 2 }}>
+          Причины отсутствия решения:
+          <ul>{job.diagnostics.map((item, index) => <li key={index}>{item.message}</li>)}</ul>
+        </Alert>
+      )}
       {job.status === "COMPLETED" && (
         <CompletedResults
           projectId={projectId}

@@ -46,9 +46,10 @@ def _normalize_entries(
                 f"Для занятия {entry.id} указана несовместимая учебная нагрузка {workload_id}",
             ))
             workload_id = None
+        workload = resolve_workload(replace(entry, workload_id=workload_id), problem)
         normalized.append(replace(
             entry,
-            workload_id=workload_id,
+            workload_id=workload.id if workload is not None else None,
             room_id=entry.room_id if entry.room_id in rooms else None,
             room_name=rooms.get(entry.room_id, entry.room_name),
             teachers=tuple(

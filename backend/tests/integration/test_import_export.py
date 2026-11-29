@@ -1,5 +1,6 @@
 import json
 from base64 import b64encode
+from copy import deepcopy
 from dataclasses import replace
 from urllib.parse import quote
 from uuid import UUID, uuid4
@@ -719,12 +720,8 @@ def test_project_archive_requires_strict_integer_top_n(api, container, objects, 
             assert not jobs
 
 
-@pytest.mark.parametrize("selective_pin", [False, True])
-def test_project_archive_restores_job_input_and_diagnostics_for_new_owner(
-    api, container, objects, selective_pin
-):
+def _job_archive(api, container, pin_fields):
     owner = sign_in(api)
-    recipient = sign_in(api, "recipient@example.org")
     source = new_project(api, owner)
     original = json.dumps([{
         "week": "ODD", "weekday": "MONDAY", "start_time": "09:00", "end_time": "10:40",
@@ -736,54 +733,107 @@ def test_project_archive_restores_job_input_and_diagnostics_for_new_owner(
     with container.uow() as uow:
         schedule = uow.schedules.get(UUID(source), sid)
         entry = replace(schedule.entries[0], workload_id=orphan)
-        snapshot = replace(schedule, entries=(entry,))
-        job_id = uuid4()
-        uow.jobs.add(
-            Job(
-                id=job_id,
-                project_id=UUID(source),
-                job_type=JobType.AUTO_REPAIR,
-                status=JobStatus.FAILED,
-                result_options=ResultOptions(),
-                created_at=schedule.created_at,
-                finished_at=schedule.created_at,
-                error_message="Ошибка расчёта",
-                existing=ExistingScheduleInput(
-                    schedule=snapshot,
-                    fixed_entry_ids=() if selective_pin else (entry.id,),
-                    pins=(ScheduleEntryPin(entry.id, (EntryPinField.DAY,)),) if selective_pin else (),
-                ),
-                diagnostics=(SolverDiagnostic("Удалённая нагрузка", workload_ids=(orphan,)),),
-            )
+        historical = replace(entry, id=uuid4(), week="EVEN")
+        snapshot = replace(schedule, entries=(entry, historical))
+        job = Job(
+            id=uuid4(),
+            project_id=UUID(source),
+            job_type=JobType.AUTO_REPAIR,
+            status=JobStatus.FAILED,
+            result_options=ResultOptions(),
+            created_at=schedule.created_at,
+            finished_at=schedule.created_at,
+            error_message="Ошибка расчёта",
+            existing=ExistingScheduleInput(
+                schedule=snapshot,
+                fixed_entry_ids=(historical.id,) if pin_fields else (entry.id, historical.id),
+                pins=(ScheduleEntryPin(entry.id, pin_fields),) if pin_fields else (),
+            ),
+            diagnostics=(SolverDiagnostic("Удалённая нагрузка", workload_ids=(orphan,)),),
         )
+        uow.jobs.add(job)
         uow.commit()
     _, content = export(api, owner, source, scope="PROJECT", file_format="json")
+    return owner, original, job, content
+
+
+@pytest.mark.parametrize("pin_fields", [
+    (), (EntryPinField.DAY,), (EntryPinField.TIME,), (EntryPinField.DAY, EntryPinField.TIME),
+])
+@pytest.mark.parametrize("archive_version", [2, 3])
+def test_project_archive_restores_job_input_and_diagnostics_for_new_owner(
+    api, container, objects, pin_fields, archive_version
+):
+    owner, original, source_job, content = _job_archive(api, container, pin_fields)
+    recipient = sign_in(api, "recipient@example.org")
+    entry_id, historical_id = (entry.id for entry in source_job.existing.schedule.entries)
+    if archive_version == 2:
+        content = json.dumps(archive_document(content)).encode()
     target = new_project(api, recipient)
     result = upload(api, recipient, target, "PROJECT", "архив.json", content).json()
     assert result["errors"] == []
     with container.uow() as uow:
-        jobs = uow.jobs.list_in_project(UUID(target))
-        assert len(jobs) == 1
-        job = jobs[0]
-        assert job.id != job_id
+        (job,) = uow.jobs.list_in_project(UUID(target))
+        assert job.id != source_job.id
         assert job.status is JobStatus.FAILED and job.error_message == "Ошибка расчёта"
         assert job.existing.schedule.id == UUID(result["schedule_ids"][0])
         assert job.existing.schedule.project_id == UUID(target)
-        entry = job.existing.schedule.entries[0]
-        if selective_pin:
-            assert job.existing.pins == (ScheduleEntryPin(entry.id, (EntryPinField.DAY,)),)
-            assert job.existing.fixed_entry_ids == ()
+        entry, historical = job.existing.schedule.entries
+        live = uow.schedules.get(UUID(target), job.existing.schedule.id)
+        assert (entry.id,) == tuple(item.id for item in live.entries)
+        assert entry.id != entry_id and historical.id != historical_id
+        assert historical.id != entry.id
+        if pin_fields:
+            assert job.existing.pins == (ScheduleEntryPin(entry.id, pin_fields),)
+            assert job.existing.fixed_entry_ids == (historical.id,)
         else:
-            assert job.existing.fixed_entry_ids == (entry.id,)
+            assert job.existing.fixed_entry_ids == (entry.id, historical.id)
             assert job.existing.pins == ()
-        assert entry.workload_id is not None and entry.workload_id != orphan
+        assert entry.workload_id is not None
+        assert entry.workload_id != source_job.diagnostics[0].workload_ids[0]
         assert job.diagnostics[0].workload_ids == (entry.workload_id,)
+        assert historical.workload_id == entry.workload_id
         assert uow.job_outbox.get_pending_for_update() is None
     files = api.get(f"/projects/{target}/files", headers=recipient).json()
     copied = next(file for file in files if file["original_name"] == "занятия.json")
     assert copied["schedule_id"] == result["schedule_ids"][0]
     assert api.get("/files/" + copied["id"], headers=recipient).content == original
     assert api.get("/files/" + copied["id"], headers=owner).status_code == 404
+
+
+@pytest.mark.parametrize("field", ["fixed_entry_ids", "pins"])
+@pytest.mark.parametrize("foreign_snapshot", [False, True])
+def test_project_archive_rejects_pin_outside_snapshot(
+    api, container, objects, field, foreign_snapshot
+):
+    owner, _, _, content = _job_archive(api, container, (EntryPinField.DAY,))
+    document = archive_document(content)
+    record = document["jobs"][0]
+    existing = record["job"]["existing"]
+    foreign_id = str(uuid4())
+    if foreign_snapshot:
+        other = deepcopy(record)
+        other["job"]["id"] = str(uuid4())
+        other_input = other["job"]["existing"]
+        other_input["schedule"]["id"] = str(uuid4())
+        other_input["schedule"]["entries"] = [
+            dict(existing["schedule"]["entries"][0], id=foreign_id)
+        ]
+        other_input["fixed_entry_ids"] = []
+        other_input["pins"] = []
+        document["jobs"].insert(0, other)
+    if field == "pins":
+        existing[field] = [{"entry_id": foreign_id, "fields": ["TIME"]}]
+    else:
+        existing[field] = [foreign_id]
+    target = new_project(api, owner)
+    result = upload(api, owner, target, "PROJECT", "архив.json", json.dumps(document)).json()
+    assert result["imported_count"] == 0
+    assert result["schedule_ids"] == []
+    assert result["errors"][0]["field"] == f"jobs.existing.{field}"
+    with container.uow() as uow:
+        assert not uow.jobs.list_in_project(UUID(target))
+        assert not uow.schedules.list_in_project(UUID(target))
 
 
 def test_archive_imported_schedule_drops_missing_live_references(api, objects):

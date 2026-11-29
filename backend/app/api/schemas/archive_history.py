@@ -19,7 +19,7 @@ from app.api.schemas.archive_graph import ArchiveGraph
 from app.api.schemas.transfer_values import check_nesting, check_storage_values
 from app.application.import_export.projects import ArchivedFile, ArchivedJob
 from app.domain.files import MAX_UPLOAD_BYTES, StoredFile, StoredFileCategory
-from app.domain.scheduling.job import Job
+from app.domain.scheduling.job import ExistingScheduleInput, Job
 from app.domain.scheduling.problem import CriterionType, ScheduleProblem
 from app.domain.scheduling.schedule import Schedule
 from app.domain.shared.errors import InvalidValue
@@ -139,6 +139,36 @@ def _restore_problem(problem: ScheduleProblem, mapping) -> ScheduleProblem:
     return codec.validate_python(data)
 
 
+def _restore_existing(
+    existing: ExistingScheduleInput, mapping, destination: ProjectId
+) -> ExistingScheduleInput:
+    schedule = _restore_schedule(existing.schedule, mapping, destination)
+    entry_ids = {
+        source.id: restored.id
+        for source, restored in zip(existing.schedule.entries, schedule.entries, strict=True)
+    }
+    if len(entry_ids) != len(schedule.entries):
+        raise InvalidValue(
+            "Повторяющийся идентификатор занятия", field="jobs.existing.schedule.entries"
+        )
+    if any(key not in entry_ids for key in existing.fixed_entry_ids):
+        raise InvalidValue(
+            "В снимке расписания отсутствует зафиксированное занятие",
+            field="jobs.existing.fixed_entry_ids",
+        )
+    if any(pin.entry_id not in entry_ids for pin in existing.pins):
+        raise InvalidValue(
+            "В снимке расписания отсутствует зафиксированное занятие",
+            field="jobs.existing.pins",
+        )
+    return replace(
+        existing,
+        schedule=schedule,
+        fixed_entry_ids=tuple(entry_ids[key] for key in existing.fixed_entry_ids),
+        pins=tuple(replace(pin, entry_id=entry_ids[pin.entry_id]) for pin in existing.pins),
+    )
+
+
 def restore_job(record: PortableJob, mapping, destination: ProjectId) -> ArchivedJob:
     job = record.job
     check_storage_values(record.model_dump(mode="json"), "jobs")
@@ -148,20 +178,7 @@ def restore_job(record: PortableJob, mapping, destination: ProjectId) -> Archive
     if existing is not None:
         if existing.schedule.project_id != job.project_id:
             raise InvalidValue("Снимок расписания из другого проекта", field="jobs")
-        existing = replace(
-            existing,
-            schedule=_restore_schedule(existing.schedule, mapping, destination),
-            fixed_entry_ids=tuple(
-                _reference(mapping, "entries", key, historical=True)
-                for key in existing.fixed_entry_ids
-            ),
-            pins=tuple(
-                replace(
-                    pin, entry_id=_reference(mapping, "entries", pin.entry_id, historical=True)
-                )
-                for pin in existing.pins
-            ),
-        )
+        existing = _restore_existing(existing, mapping, destination)
     restored = replace(
         job,
         id=JobId(_reference(mapping, "jobs", job.id)),

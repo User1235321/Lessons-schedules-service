@@ -1,7 +1,7 @@
 import { TextField } from "@mui/material";
 
 import { resourceApi } from "../api.js";
-import { validateIntervals } from "../intervals.js";
+import { intervalToForm, intervalsToApi, validateIntervals } from "../intervals.js";
 import { useResourceForm } from "../useResourceForm.js";
 import { MAX_NAME_LENGTH, validateName, validateStudentCount } from "../validation.js";
 import IntervalsField from "./IntervalsField.jsx";
@@ -17,7 +17,7 @@ export default function GroupDialog({ open, item, projectId, onClose, onSaved })
     initialValues: {
       name: item?.name ?? "",
       student_count: String(item?.student_count ?? ""),
-      availability: (item?.availability ?? []).map((interval) => ({ ...interval }))
+      availability: (item?.availability ?? []).map(intervalToForm)
     },
     validate: ({ name, student_count: count, availability }) => {
       const errors = {
@@ -32,7 +32,11 @@ export default function GroupDialog({ open, item, projectId, onClose, onSaved })
     },
     onSubmit: async ({ name, student_count: count, availability }) => {
       const api = resourceApi(projectId, "groups");
-      const body = { name: name.trim(), student_count: Number(count), availability };
+      const body = {
+        name: name.trim(),
+        student_count: Number(count),
+        availability: intervalsToApi(availability)
+      };
       onSaved(item ? await api.update(item.id, body) : await api.create(body));
     }
   });

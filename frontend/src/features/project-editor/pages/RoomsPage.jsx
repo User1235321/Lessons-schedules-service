@@ -4,7 +4,7 @@ import ErrorState from "../../../components/ErrorState.jsx";
 import LoadingState from "../../../components/LoadingState.jsx";
 import ResourceSection from "../components/ResourceSection.jsx";
 import RoomDialog from "../components/RoomDialog.jsx";
-import { formatRoomInterval, lessonTypeLabel, roomTypeLabel } from "../intervals.js";
+import { formatApiInterval, lessonTypeLabel, roomTypeLabel } from "../intervals.js";
 import { useSubjects } from "../useSubjects.js";
 
 export default function RoomsPage() {
@@ -41,7 +41,7 @@ export default function RoomsPage() {
         },
         {
           label: "Доступность",
-          render: (room) => room.availability.map(formatRoomInterval).join("; ")
+          render: (room) => room.availability.map(formatApiInterval).join("; ")
         }
       ]}
       itemLabel={(room) => room.name}

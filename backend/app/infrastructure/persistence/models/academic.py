@@ -108,7 +108,7 @@ class _WeeklyIntervalColumns:
 
 def _interval_checks() -> tuple[CheckConstraint, ...]:
     return (
-        CheckConstraint(one_of("week", Week), name="week_known"),
+        CheckConstraint(one_of("week", (Week.ODD, Week.EVEN)), name="week_known"),
         CheckConstraint(one_of("day", Weekday), name="day_known"),
         CheckConstraint("end_time > start_time", name="ends_after_start"),
     )

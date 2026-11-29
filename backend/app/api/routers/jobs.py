@@ -52,7 +52,7 @@ def get_generation_schedules(
     return [ScheduleResponse.of(schedule) for schedule in schedules]
 
 
-@router.post("/generation-jobs/{job_id}/cancel", status_code=202)
+@router.post("/generation-jobs/{job_id}/cancel", status_code=200)
 def cancel_generation_job(
     job_id: UUID, user_id: CurrentUserDep, use_cases: UseCasesDep
 ) -> JobResponse:

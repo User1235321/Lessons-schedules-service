@@ -51,3 +51,15 @@ export function downloadFile(fileId) {
 export function deleteFile(fileId) {
   return api.delete(filePath(fileId));
 }
+
+export function previewImport(projectId, file, mode, resource) {
+  const body = new FormData();
+  body.append("file", file);
+  body.append("import_mode", mode);
+  if (mode === "RESOURCE") body.append("resource", resource);
+  return api.post(`${projectPath(projectId)}/imports/preview`, body);
+}
+
+export function listSchedules(projectId, options) {
+  return api.get(`${projectPath(projectId)}/schedules`, options);
+}

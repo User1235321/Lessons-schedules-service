@@ -1,16 +1,47 @@
+x-backend: &backend-common
+  image: lessons-schedules-backend:local
+  pull_policy: never
+  env_file:
+    - path: .env.example
+    - path: .env
+      required: false
+  environment:
+    DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-schedules}:${POSTGRES_PASSWORD:-schedules}@postgres:5432/${POSTGRES_DB:-schedules}}
+    REDIS_URL: redis://redis:6379/0
+    KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    MINIO_ENDPOINT: minio:9000
+    MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minio}
+    MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minio123}
+    PASSWORD_RESET_BASE_URL: ${PASSWORD_RESET_BASE_URL:-http://localhost:${FRONTEND_PORT:-5173}}
+  init: true
+
+x-app-dependencies: &app-dependencies
+  postgres:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+  kafka:
+    condition: service_healthy
+  minio:
+    condition: service_healthy
+  migrations:
+    condition: service_completed_successfully
+  kafka-init:
+    condition: service_completed_successfully
+
 services:
   postgres:
     image: postgres:17-alpine
     environment:
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-schedules}
+      POSTGRES_USER: ${POSTGRES_USER:-schedules}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-schedules}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s
       timeout: 5s
       retries: 10
@@ -19,7 +50,7 @@ services:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always"]
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -31,7 +62,7 @@ services:
   kafka:
     image: apache/kafka:3.9.1
     ports:
-      - "${KAFKA_PORT:-9092}:9092"
+      - "127.0.0.1:${KAFKA_PORT:-9092}:9092"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -65,11 +96,11 @@ services:
       context: ./infra/minio
     command: server /data --console-address ":9001"
     environment:
-      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY}
-      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY}
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minio123}
     ports:
-      - "${MINIO_API_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - minio_data:/data
     healthcheck:
@@ -78,6 +109,69 @@ services:
       timeout: 3s
       retries: 10
       start_period: 10s
+
+  migrations:
+    <<: *backend-common
+    build:
+      context: ./backend
+    pull_policy: build
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  kafka-init:
+    image: apache/kafka:3.9.1
+    entrypoint: ["/opt/kafka/bin/kafka-topics.sh"]
+    command: ["--bootstrap-server", "kafka:29092", "--create", "--if-not-exists", "--topic", "schedule.jobs", "--partitions", "1", "--replication-factor", "1"]
+    restart: "no"
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  backend:
+    <<: *backend-common
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on: *app-dependencies
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  scheduler-worker:
+    <<: *backend-common
+    command: ["python", "-m", "app.bootstrap.worker"]
+    restart: unless-stopped
+    stop_grace_period: 5m
+    depends_on: *app-dependencies
+
+  relay:
+    <<: *backend-common
+    command: ["python", "-m", "app.bootstrap.delivery"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on: *app-dependencies
+
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "${FRONTEND_BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-5173}:80"
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+        restart: true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/ && wget -q -O /dev/null http://127.0.0.1/api/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
 
 volumes:
   postgres_data:

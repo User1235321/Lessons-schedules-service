@@ -121,7 +121,8 @@ class UpdateProject:
         self, owner_id: UserId, project_id: ProjectId, name: str | None, settings: SettingsChanges
     ) -> Project:
         with self.uow:
-            project = owned_project(self.uow, project_id, owner_id)
+            # save записывает все поля, поэтому блокировку берём до наложения PATCH.
+            project = owned_project(self.uow, project_id, owner_id, for_update=True)
             if name is None and settings.is_empty():
                 return project
             now = self.clock.now()

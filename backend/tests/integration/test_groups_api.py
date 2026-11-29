@@ -187,8 +187,8 @@ def test_deleted_group_takes_subgroups_along(
 
 
 
-ODD_MONDAY = {"week": "ODD", "day": "MONDAY", "start": "09:00", "end": "13:00"}
-EVEN_TUESDAY = {"week": "EVEN", "day": "TUESDAY", "start": "10:00", "end": "15:00"}
+ODD_MONDAY = {"week": "ODD", "weekday": "MONDAY", "start_time": "09:00", "end_time": "13:00"}
+EVEN_TUESDAY = {"week": "EVEN", "weekday": "TUESDAY", "start_time": "10:00", "end_time": "15:00"}
 
 
 def test_group_and_subgroup_availability_crud(
@@ -261,12 +261,12 @@ def test_availability_rejects_invalid_interval_and_keeps_existing_data(
         {"name": "301", "student_count": 24, "availability": [ODD_MONDAY]},
     )
     path = f"/projects/{project}/groups/{group['id']}"
-    invalid = ODD_MONDAY | {"end": "08:00"}
+    invalid = ODD_MONDAY | {"end_time": "08:00"}
 
     response = api.patch(path, json={"availability": [invalid]}, headers=user)
 
     assert response.status_code == 422
-    assert response.json()["details"]["field"] == "availability.0.end"
+    assert response.json()["details"]["field"] == "availability.0.end_time"
     assert api.get(path, headers=user).json()["availability"] == [ODD_MONDAY]
 
     subgroup = new_subgroup(api, user, project, group["id"], "301-1", 12)
@@ -276,7 +276,7 @@ def test_availability_rejects_invalid_interval_and_keeps_existing_data(
         headers=user,
     )
     assert response.status_code == 422
-    assert response.json()["details"]["field"] == "availability.0.end"
+    assert response.json()["details"]["field"] == "availability.0.end_time"
     assert api.get(
         f"/projects/{project}/subgroups/{subgroup['id']}", headers=user
     ).json()["availability"] == []

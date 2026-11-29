@@ -146,7 +146,7 @@ describe("Groups section", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Изменить группу" })).toBeNull());
     const [, init] = fetchMock.mock.calls.find(isGroupWrite);
     expect(JSON.parse(init.body).availability).toEqual([
-      { week: "EVEN", day: "MONDAY", start: "09:00", end: "18:00" }
+      { week: "EVEN", weekday: "MONDAY", start_time: "09:00", end_time: "18:00" }
     ]);
 
     await user.click(within(list).getByRole("button", { name: "Изменить: ПИ-22" }));

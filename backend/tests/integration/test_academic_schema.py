@@ -108,6 +108,7 @@ def test_subgroup_names_are_unique_in_group_regardless_of_case(
     [
         ("ODD", time(12), time(9), "ck_teacher_availability_ends_after_start"),
         ("BOTH", time(9), time(12), "ck_teacher_availability_week_known"),
+        ("ANY", time(9), time(12), "ck_teacher_availability_week_known"),
     ],
 )
 def test_interval_columns_are_checked(

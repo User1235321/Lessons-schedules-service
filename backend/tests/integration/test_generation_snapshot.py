@@ -50,8 +50,11 @@ def test_worker_uses_queued_project_data_and_persists_scores_and_diagnostics(
         {
             "full_name": "Иванов",
             "capabilities": [capability],
-            "availability": [{"week": "ANY", "day": "MONDAY", "start": "09:00", "end": "14:00"}],
-            "preferences": [{"week": "ODD", "day": "MONDAY", "start": "12:00", "end": "13:40"}],
+            "availability": [
+                {"week": week, "weekday": "MONDAY", "start_time": "09:00", "end_time": "14:00"}
+                for week in ("ODD", "EVEN")
+            ],
+            "preferences": [{"week": "ODD", "weekday": "MONDAY", "start_time": "12:00", "end_time": "13:40"}],
         },
     )
     with_teacher = queue()

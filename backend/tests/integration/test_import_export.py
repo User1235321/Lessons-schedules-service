@@ -177,7 +177,10 @@ def test_project_archive_restores_new_ids_references_settings_and_scores(api, co
         {
             "full_name": "Петрова",
             "capabilities": [cap],
-            "availability": [{"week": "ANY", "day": "MONDAY", "start": "09:00", "end": "15:00"}],
+            "availability": [
+                {"week": week, "weekday": "MONDAY", "start_time": "09:00", "end_time": "15:00"}
+                for week in ("ODD", "EVEN")
+            ],
         },
     )
     room = created(
@@ -189,7 +192,8 @@ def test_project_archive_restores_new_ids_references_settings_and_scores(api, co
             "capacity": 30,
             "room_type": "PRACTICE_SPECIALIZED",
             "availability": [
-                {"week": "ANY", "weekday": "MONDAY", "start_time": "09:00", "end_time": "15:00"}
+                {"week": week, "weekday": "MONDAY", "start_time": "09:00", "end_time": "15:00"}
+                for week in ("ODD", "EVEN")
             ],
             "capabilities": [cap],
         },

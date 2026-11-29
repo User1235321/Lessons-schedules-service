@@ -120,14 +120,18 @@ def test_imported_workload_link_survives_format_edit(
     teacher = created(api, base + "/teachers", owner, {
         "full_name": "Преподаватель",
         "capabilities": [capability],
-        "availability": [{"week": "ANY", "day": "MONDAY", "start": "09:00", "end": "14:00"}],
+        "availability": [
+            {"week": week, "weekday": "MONDAY", "start_time": "09:00", "end_time": "14:00"}
+            for week in ("ODD", "EVEN")
+        ],
     })
     room = created(api, base + "/rooms", owner, {
         "name": "101",
         "room_type": "LECTURE",
         "capacity": 30,
         "availability": [
-            {"week": "ANY", "weekday": "MONDAY", "start_time": "09:00", "end_time": "14:00"}
+            {"week": week, "weekday": "MONDAY", "start_time": "09:00", "end_time": "14:00"}
+            for week in ("ODD", "EVEN")
         ],
     })
     common = {
@@ -294,7 +298,10 @@ def test_processing_uses_queued_snapshot_and_returns_owned_result(
     teacher = created(api, base + "/teachers", owner, {
         "full_name": "Преподаватель",
         "capabilities": [capability],
-        "availability": [{"week": "ANY", "day": "MONDAY", "start": "09:00", "end": "14:00"}],
+        "availability": [
+            {"week": week, "weekday": "MONDAY", "start_time": "09:00", "end_time": "14:00"}
+            for week in ("ODD", "EVEN")
+        ],
     })
     workload = created(api, base + "/workloads", owner, {
         **capability,
@@ -466,14 +473,18 @@ def test_import_removes_foreign_references_and_preserves_labels(api, storage):
     teacher = created(api, base + "/teachers", outsider, {
         "full_name": "Чужой преподаватель",
         "capabilities": [capability],
-        "availability": [{"week": "ANY", "day": "MONDAY", "start": "09:00", "end": "14:00"}],
+        "availability": [
+            {"week": week, "weekday": "MONDAY", "start_time": "09:00", "end_time": "14:00"}
+            for week in ("ODD", "EVEN")
+        ],
     })
     room = created(api, base + "/rooms", outsider, {
         "name": "Чужая аудитория",
         "room_type": "LECTURE",
         "capacity": 30,
         "availability": [
-            {"week": "ANY", "weekday": "MONDAY", "start_time": "09:00", "end_time": "14:00"}
+            {"week": week, "weekday": "MONDAY", "start_time": "09:00", "end_time": "14:00"}
+            for week in ("ODD", "EVEN")
         ],
     })
     workload = created(api, base + "/workloads", outsider, {

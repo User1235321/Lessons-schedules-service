@@ -85,7 +85,7 @@ def prepare_project(token):
     base = f"/api/projects/{project['id']}"
     subject = create(f"{base}/subjects", {"name": "Mathematics"}, token)
     availability = [
-        {"week": week, "day": "MONDAY", "start": "09:00", "end": "10:00"}
+        {"week": week, "weekday": "MONDAY", "start_time": "09:00", "end_time": "10:00"}
         for week in ("ODD", "EVEN")
     ]
     group = create(

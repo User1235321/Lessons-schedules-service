@@ -12,7 +12,7 @@ const LECTURE_ROOM = {
   name: "212",
   capacity: 60,
   room_type: "LECTURE",
-  availability: [{ week: "ANY", weekday: "MONDAY", start_time: "09:00", end_time: "18:00" }],
+  availability: [{ week: "ODD", weekday: "MONDAY", start_time: "09:00", end_time: "18:00" }, { week: "EVEN", weekday: "MONDAY", start_time: "09:00", end_time: "18:00" }],
   capabilities: []
 };
 const LAB = {
@@ -97,7 +97,7 @@ describe("Rooms section", () => {
       name: "105",
       capacity: 20,
       room_type: "LABORATORY",
-      availability: [{ week: "ANY", weekday: "MONDAY", start_time: "09:00", end_time: "18:00" }],
+      availability: [{ week: "ODD", weekday: "MONDAY", start_time: "09:00", end_time: "18:00" }, { week: "EVEN", weekday: "MONDAY", start_time: "09:00", end_time: "18:00" }],
       capabilities: [{ subject_id: "s1", lesson_type: "LAB" }]
     });
   });

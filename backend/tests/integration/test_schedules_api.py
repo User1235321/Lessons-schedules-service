@@ -76,7 +76,10 @@ def test_patch_persists_conflict_and_validate_clears_after_correction(
         {
             "full_name": "Иванов Иван Иванович",
             "capabilities": [capability],
-            "availability": [{"week": "ANY", "day": "MONDAY", "start": "09:00", "end": "18:00"}],
+            "availability": [
+                {"week": week, "weekday": "MONDAY", "start_time": "09:00", "end_time": "18:00"}
+                for week in ("ODD", "EVEN")
+            ],
         },
     )
     room = created(
@@ -88,7 +91,8 @@ def test_patch_persists_conflict_and_validate_clears_after_correction(
             "room_type": "LECTURE",
             "capacity": 30,
             "availability": [
-                {"week": "ANY", "weekday": "MONDAY", "start_time": "09:00", "end_time": "18:00"}
+                {"week": week, "weekday": "MONDAY", "start_time": "09:00", "end_time": "18:00"}
+                for week in ("ODD", "EVEN")
             ],
         },
     )
@@ -243,7 +247,10 @@ def test_imported_schedule_preserves_labels_and_checks_known_resources(
         {
             "full_name": "Знакомый преподаватель",
             "capabilities": [{"subject_id": subject["id"], "lesson_type": "LECTURE"}],
-            "availability": [{"week": "ANY", "day": "MONDAY", "start": "09:00", "end": "13:00"}],
+            "availability": [
+                {"week": week, "weekday": "MONDAY", "start_time": "09:00", "end_time": "13:00"}
+                for week in ("ODD", "EVEN")
+            ],
         },
     )
     known = TeacherAssignment("Исходная подпись", UUID(teacher["id"]))
@@ -353,7 +360,8 @@ def test_schedule_routes_enforce_ownership_entry_scope_and_resource_scope(
             "room_type": "LECTURE",
             "capacity": 30,
             "availability": [
-                {"week": "ANY", "weekday": "MONDAY", "start_time": "09:00", "end_time": "18:00"}
+                {"week": week, "weekday": "MONDAY", "start_time": "09:00", "end_time": "18:00"}
+                for week in ("ODD", "EVEN")
             ],
         },
     )

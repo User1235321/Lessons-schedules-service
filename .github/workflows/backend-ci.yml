@@ -27,3 +27,32 @@ jobs:
       - run: ruff check .
       - run: lint-imports
       - run: pytest
+
+      - name: Checkout benchmark baseline
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: benchmark-base
+
+      - name: Compare solver performance
+        timeout-minutes: 15
+        env:
+          BASE_BACKEND: ${{ github.workspace }}/benchmark-base/backend
+          HEAD_BACKEND: ${{ github.workspace }}/backend
+        run: |
+          cases=("independent 6" "independent 10" "teachers 10" "teachers 16" "reprocessing 10" "reprocessing 16")
+          for item in "${cases[@]}"; do
+            read -r scenario size <<< "$item"
+            if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+              echo "Baseline: $scenario $size"
+              PYTHONPATH="$BASE_BACKEND" timeout 90s python tests/unit/solver_benchmark.py "$scenario" "$size"
+            fi
+            echo "Current: $scenario $size"
+            PYTHONPATH="$HEAD_BACKEND" timeout 90s python tests/unit/solver_benchmark.py "$scenario" "$size"
+          done
+          echo "Current: large search spaces and cancellation"
+          PYTHONPATH="$HEAD_BACKEND" timeout 90s python tests/unit/solver_benchmark.py independent 30
+          PYTHONPATH="$HEAD_BACKEND" timeout 90s python tests/unit/solver_benchmark.py teachers 40
+          PYTHONPATH="$HEAD_BACKEND" timeout 90s python tests/unit/solver_benchmark.py reprocessing 40
+          PYTHONPATH="$HEAD_BACKEND" timeout 90s python tests/unit/solver_benchmark.py cancellation 40

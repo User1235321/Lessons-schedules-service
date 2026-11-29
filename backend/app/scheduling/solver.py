@@ -34,7 +34,7 @@ from app.scheduling.candidates import (
     prepare_requirements,
 )
 from app.scheduling.constraint_diagnostics import diagnose_incompatible_pairs
-from app.scheduling.optimization import select_placements
+from app.scheduling.optimization import PlacementRanking, PlacementScorer
 from app.scheduling.search import SearchRejections, find_placements
 
 _VALIDATION_ID = UUID(int=0)
@@ -301,12 +301,13 @@ class FeasibleScheduleSolver:
         variants: list[ScheduleVariant] = []
         rejections = SearchRejections() if problem.constraints else None
         try:
+            scorer = PlacementScorer(problem, requirements)
+            scorer.prepare_bounds(requirements, control)
+            ranking = PlacementRanking(scorer, options.limit)
             candidates = find_placements(
-                requirements, problem.settings, control, problem.constraints, rejections
+                requirements, problem.settings, control, problem.constraints, rejections, ranking
             )
-            for placements, scores in select_placements(
-                candidates, problem, requirements, options.limit, control
-            ):
+            for placements, scores in ranking.select(candidates, control):
                 check_cancelled(control)
                 variants.append(_validated_variant(problem, placements, scores))
             check_cancelled(control)

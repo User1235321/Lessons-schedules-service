@@ -1,7 +1,9 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import time
+from functools import partial
 from itertools import combinations
+from math import comb
 from typing import Literal
 from uuid import UUID
 
@@ -105,6 +107,97 @@ class Placement:
             teachers=tuple(
                 TeacherAssignment(teacher.full_name, teacher.id) for teacher in self.teachers
             ),
+        )
+
+
+TeacherIdentities = frozenset[UUID | str | None]
+TeacherPrefixFilter = Callable[
+    [tuple[TeacherSnapshot, ...], tuple[TeacherSnapshot, ...], int], bool
+]
+
+
+def teacher_set_counts(
+    teachers: tuple[TeacherSnapshot, ...], count: int, required: TeacherIdentities
+) -> tuple[int, int]:
+    total = comb(len(teachers), count)
+    preserved = (
+        comb(len(teachers) - len(required), count - len(required))
+        if len(required) <= count and required <= {teacher.id for teacher in teachers}
+        else 0
+    )
+    return total, preserved
+
+
+def iter_teacher_sets(
+    teachers: tuple[TeacherSnapshot, ...],
+    count: int,
+    control: SolverControl,
+    *,
+    required: TeacherIdentities = frozenset(),
+    preserve: bool | None = None,
+    can_extend: TeacherPrefixFilter | None = None,
+) -> Iterator[tuple[TeacherSnapshot, ...]]:
+    total, preserved = teacher_set_counts(teachers, count, required)
+    if not total or (preserve is True and not preserved) or (
+        preserve is False and total == preserved
+    ):
+        return
+    if (preserve is True and total == preserved) or (preserve is False and not preserved):
+        preserve = None
+    if preserve is None and can_extend is None:
+        for assigned in combinations(teachers, count):
+            check_cancelled(control)
+            yield assigned
+        return
+
+    selected: list[TeacherSnapshot] = []
+    indices = [0]
+    while indices:
+        check_cancelled(control)
+        index = indices[-1]
+        if index > len(teachers) - (count - len(selected)):
+            indices.pop()
+            if selected:
+                selected.pop()
+            continue
+        indices[-1] += 1
+        prefix = (*selected, teachers[index])
+        tail = teachers[index + 1:]
+        remaining = count - len(prefix)
+        if preserve is not None:
+            missing = required - {teacher.id for teacher in prefix}
+            available = {teacher.id for teacher in tail}
+            if preserve and (len(missing) > remaining or not missing <= available):
+                continue
+            if not preserve and (
+                not missing or (remaining == len(tail) and missing <= available)
+            ):
+                continue
+        if can_extend is not None and not can_extend(prefix, tail, remaining):
+            continue
+        if not remaining:
+            yield prefix
+        else:
+            selected.append(teachers[index])
+            indices.append(index + 1)
+
+
+@dataclass(frozen=True)
+class PlacementDomain:
+    requirements: LessonRequirements
+    week: Literal["ODD", "EVEN"]
+    weekday: Weekday
+    start_time: time
+    end_time: time
+    teachers: tuple[TeacherSnapshot, ...]
+    rooms: tuple[RoomSnapshot | None, ...]
+
+    def placement(
+        self, teachers: tuple[TeacherSnapshot, ...], room: RoomSnapshot | None
+    ) -> Placement:
+        return Placement(
+            self.requirements, self.week, self.weekday, self.start_time, self.end_time,
+            teachers, room,
         )
 
 
@@ -286,12 +379,12 @@ def time_slots(
                 )
 
 
-def iter_placements(
+def iter_placement_domains(
     requirements: LessonRequirements,
     settings: ProjectSettings,
     control: SolverControl,
     week_filter: Literal["ODD", "EVEN"] | None = None,
-) -> Iterator[Placement]:
+) -> Iterator[PlacementDomain]:
     for week, day, start, end in time_slots(settings, requirements.duration_minutes):
         check_cancelled(control)
         if week_filter is not None and week != week_filter:
@@ -313,27 +406,55 @@ def iter_placements(
             for constraint in requirements.constraints
         ):
             continue
-        teachers = tuple(
-            teacher
-            for teacher in requirements.teachers
-            if covered_by(teacher.availability, probe)
-        )
+        teachers_list = []
+        for teacher in requirements.teachers:
+            check_cancelled(control)
+            if covered_by(teacher.availability, probe):
+                teachers_list.append(teacher)
+        teachers = tuple(teachers_list)
         if len(teachers) < requirements.workload.required_teacher_count:
             continue
-        rooms: tuple[RoomSnapshot | None, ...] = (
-            tuple(
-                room
-                for room in requirements.rooms
-                if covered_by(room.availability, probe)
-            )
-            if requirements.workload.lesson_format is LessonFormat.ONSITE
-            else (None,)
-        )
-        for assigned_teachers in combinations(
-            teachers, requirements.workload.required_teacher_count
-        ):
-            for room in rooms:
+        if requirements.workload.lesson_format is LessonFormat.ONSITE:
+            rooms_list = []
+            for room in requirements.rooms:
                 check_cancelled(control)
-                yield Placement(
-                    requirements, week, day, start, end, assigned_teachers, room
-                )
+                if covered_by(room.availability, probe):
+                    rooms_list.append(room)
+            rooms = tuple(rooms_list)
+        else:
+            rooms = (None,)
+        if rooms:
+            yield PlacementDomain(requirements, week, day, start, end, teachers, rooms)
+
+
+def iter_placements(
+    requirements: LessonRequirements,
+    settings: ProjectSettings,
+    control: SolverControl,
+    week_filter: Literal["ODD", "EVEN"] | None = None,
+    *,
+    restrict_domain: Callable[[PlacementDomain], PlacementDomain | None] | None = None,
+    can_extend: Callable[
+        [PlacementDomain, tuple[TeacherSnapshot, ...], tuple[TeacherSnapshot, ...], int], bool
+    ] | None = None,
+) -> Iterator[Placement]:
+    for domain in iter_placement_domains(requirements, settings, control, week_filter):
+        if restrict_domain is not None:
+            domain = restrict_domain(domain)
+            if domain is None:
+                continue
+
+        allowed = partial(can_extend, domain) if can_extend is not None else None
+        if allowed is not None and not allowed(
+            (), domain.teachers, requirements.workload.required_teacher_count
+        ):
+            continue
+        for assigned_teachers in iter_teacher_sets(
+            domain.teachers,
+            requirements.workload.required_teacher_count,
+            control,
+            can_extend=allowed,
+        ):
+            for room in domain.rooms:
+                check_cancelled(control)
+                yield domain.placement(assigned_teachers, room)

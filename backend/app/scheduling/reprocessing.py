@@ -1,6 +1,6 @@
 from collections import Counter
-from collections.abc import Iterator
-from dataclasses import replace
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
 from uuid import UUID
 
 from app.domain.scheduling.job import (
@@ -10,7 +10,8 @@ from app.domain.scheduling.job import (
     JobType,
     ResultOptions,
 )
-from app.domain.scheduling.problem import ScheduleProblem
+from app.domain.scheduling.problem import CriterionType, ScheduleProblem
+from app.domain.scheduling.resources import RoomSnapshot, TeacherSnapshot
 from app.domain.scheduling.schedule import (
     LessonFormat,
     Schedule,
@@ -31,13 +32,18 @@ from app.domain.shared.ids import JobId
 from app.scheduling.candidates import (
     LessonRequirements,
     Placement,
+    PlacementDomain,
     SearchCancelled,
+    TeacherIdentities,
     check_cancelled,
     incomplete_subgroup_diagnostics,
-    iter_placements,
+    iter_placement_domains,
+    iter_teacher_sets,
     prepare_requirements,
+    teacher_set_counts,
 )
-from app.scheduling.optimization import PlacementScorer
+from app.scheduling.optimization import PlacementScorer, domain_bounds
+from app.scheduling.search import ResourceOccupancy
 from app.scheduling.solver import FeasibleScheduleSolver
 
 
@@ -74,6 +80,12 @@ def _distance(
 ) -> int:
     if teacher_names is None:
         teacher_names = teacher_name_index((), (original, candidate))
+    return _base_distance(original, candidate) + int(
+        not _teachers_preserved(original, candidate, teacher_names)
+    )
+
+
+def _base_distance(original: ScheduleEntry, candidate: ScheduleEntry) -> int:
     return sum(
         (
             not _same_day(original, candidate),
@@ -84,7 +96,6 @@ def _distance(
             and not _resource_equal(
                 original.room_id, original.room_name, candidate.room_id, candidate.room_name
             ),
-            not _teachers_preserved(original, candidate, teacher_names),
         )
     )
 
@@ -105,21 +116,78 @@ def _requirements_by_format(
     return result
 
 
-def _fixed_placement(
-    original: ScheduleEntry, candidate: ScheduleEntry, teacher_names: dict[str, set[UUID]]
-) -> bool:
-    return (
-        _same_day(original, candidate)
-        and _same_time(original, candidate)
-        and (original.lesson_format is None or original.lesson_format == candidate.lesson_format)
-        and (
-            not (original.room_id or original.room_name)
-            or _resource_equal(
-                original.room_id, original.room_name, candidate.room_id, candidate.room_name
-            )
+Option = tuple[int, Placement, ScheduleEntry]
+OptionFilter = Callable[
+    [int, PlacementDomain, tuple[TeacherSnapshot, ...], tuple[TeacherSnapshot, ...], int],
+    bool,
+]
+
+
+@dataclass(frozen=True)
+class _OptionDomain:
+    domain: PlacementDomain
+    room_costs: tuple[tuple[RoomSnapshot | None, int], ...]
+
+
+@dataclass(frozen=True)
+class _Options:
+    original: ScheduleEntry
+    required_teachers: TeacherIdentities
+    fixed: bool
+    factory: Callable[[], Iterator[_OptionDomain]]
+    requirements: LessonRequirements
+    count: int
+    min_cost: int
+    quality_bound: tuple[int, int]
+
+    def _domain_options(
+        self,
+        option: _OptionDomain,
+        delta: int,
+        occupied: ResourceOccupancy,
+        control: SolverControl,
+        allowed: OptionFilter,
+    ) -> Iterator[Option]:
+        domain = occupied.restrict(option.domain, control)
+        if domain is None:
+            return
+        rooms = set(domain.rooms)
+        room_costs = tuple(
+            (room, cost) for room, cost in option.room_costs if room in rooms
         )
-        and _teachers_preserved(original, candidate, teacher_names)
-    )
+        unchanged = any(cost == delta for _, cost in room_costs)
+        changed = not self.fixed and any(cost + 1 == delta for _, cost in room_costs)
+        if not unchanged and not changed:
+            return
+        count = domain.requirements.workload.required_teacher_count
+        if not allowed(delta, domain, (), domain.teachers, count):
+            return
+
+        def can_extend(prefix, tail, remaining):
+            return allowed(delta, domain, prefix, tail, remaining)
+
+        preserve = None if unchanged and changed else unchanged
+        for teachers in iter_teacher_sets(
+            domain.teachers, count, control,
+            required=self.required_teachers, preserve=preserve, can_extend=can_extend,
+        ):
+            teacher_cost = int(not self.required_teachers <= {teacher.id for teacher in teachers})
+            for room, cost in room_costs:
+                check_cancelled(control)
+                if delta != cost + teacher_cost or (self.fixed and teacher_cost):
+                    continue
+                if not allowed(delta, domain, teachers, (), 0):
+                    break
+                placement = domain.placement(teachers, room)
+                yield delta, placement, placement.to_entry(self.original.id)
+
+    def iterate(
+        self, occupied: ResourceOccupancy, control: SolverControl, allowed: OptionFilter
+    ) -> Iterator[Option]:
+        for delta in range(self.min_cost, 1 if self.fixed else 6):
+            for option in self.factory():
+                check_cancelled(control)
+                yield from self._domain_options(option, delta, occupied, control, allowed)
 
 
 def _options(
@@ -132,23 +200,61 @@ def _options(
     pinned_fields: tuple[EntryPinField, ...],
     control: SolverControl,
     teacher_names: dict[str, set[UUID]],
-) -> list[tuple[int, Placement, ScheduleEntry]]:
-    result = []
+) -> _Options | None:
     formats = tuple(dict.fromkeys((original.lesson_format or default_format, default_format)))
-    for lesson_format in formats:
-        requirement = requirements.get((workload_id, lesson_format))
-        if requirement is None:
-            continue
-        for placement in iter_placements(requirement, problem.settings, control):
-            entry = placement.to_entry(original.id)
-            if fixed and not _fixed_placement(original, entry, teacher_names):
+    required = frozenset(teacher_identities(original.teachers, teacher_names))
+
+    def domains() -> Iterator[_OptionDomain]:
+        for lesson_format in formats:
+            requirement = requirements.get((workload_id, lesson_format))
+            if requirement is None:
                 continue
-            if EntryPinField.DAY in pinned_fields and not _same_day(original, entry):
-                continue
-            if EntryPinField.TIME in pinned_fields and not _same_time(original, entry):
-                continue
-            result.append((_distance(original, entry, teacher_names), placement, entry))
-    return sorted(result, key=lambda item: item[0])
+            for domain in iter_placement_domains(requirement, problem.settings, control):
+                probe = domain.placement((), domain.rooms[0]).to_entry(original.id)
+                if EntryPinField.DAY in pinned_fields and not _same_day(original, probe):
+                    continue
+                if EntryPinField.TIME in pinned_fields and not _same_time(original, probe):
+                    continue
+                room_costs = []
+                for room in domain.rooms:
+                    check_cancelled(control)
+                    entry = domain.placement((), room).to_entry(original.id)
+                    cost = _base_distance(original, entry)
+                    if not fixed or cost == 0:
+                        room_costs.append((room, cost))
+                if room_costs:
+                    yield _OptionDomain(domain, tuple(room_costs))
+
+    count = 0
+    min_cost = 6
+    early_late = 1
+    max_preferences = 0
+    include_preferences = any(
+        criterion.is_active and criterion.criterion_type == CriterionType.TEACHER_PREFERENCES
+        for criterion in problem.optimization_criteria
+    )
+    representative = None
+    for option in domains():
+        domain = option.domain
+        representative = domain.requirements
+        total, preserved = teacher_set_counts(
+            domain.teachers, domain.requirements.workload.required_teacher_count, required
+        )
+        count += (preserved if fixed else total) * len(option.room_costs)
+        if preserved or (not fixed and total):
+            early, preferred = domain_bounds(domain, include_preferences, control)
+            early_late = min(early_late, early)
+            max_preferences = max(max_preferences, preferred)
+            min_cost = min(
+                min_cost,
+                min(cost for _, cost in option.room_costs) + int(not preserved),
+            )
+    if not count:
+        return None
+    return _Options(
+        original, required, fixed, domains, representative, count, min_cost,
+        (early_late, max_preferences),
+    )
 
 
 def _infeasible(message: str, workload_ids: tuple[UUID, ...] = ()) -> SolverResult:
@@ -269,7 +375,7 @@ class ExistingScheduleSolver:
     def _search(
         self,
         schedule: Schedule,
-        choices: list[list[tuple[int, Placement, ScheduleEntry]]],
+        choices: list[_Options],
         scorer: PlacementScorer,
         problem: ScheduleProblem,
         control: SolverControl,
@@ -278,25 +384,58 @@ class ExistingScheduleSolver:
     ) -> SolverResult:
         if not choices:
             return _infeasible("В расписании отсутствуют занятия")
-        order = sorted(range(len(choices)), key=lambda i: len(choices[i]))
+        order = sorted(range(len(choices)), key=lambda i: choices[i].count)
         selected: list[tuple[Placement, ScheduleEntry]] = []
-        stack: list[Iterator[tuple[int, Placement, ScheduleEntry]]] = [iter(choices[order[0]])]
         costs = [0]
         best_rank = None
         best = None
         deepest = 0
+        occupied = ResourceOccupancy()
+        ordered = tuple(choices[index] for index in order)
+        remaining_tasks = tuple(choice.requirements for choice in ordered)
+        quality_bounds = tuple(choice.quality_bound for choice in ordered)
+        suffix_costs = [0] * (len(ordered) + 1)
+        for index in range(len(ordered) - 1, -1, -1):
+            suffix_costs[index] = suffix_costs[index + 1] + ordered[index].min_cost
+
+        def can_improve(depth: int, delta: int | None = None, **kwargs) -> bool:
+            if best_rank is None:
+                return True
+            minimum = costs[-1] + (
+                suffix_costs[depth] if delta is None else delta + suffix_costs[depth + 1]
+            )
+            if minimum != best_rank[0]:
+                return minimum < best_rank[0]
+            quality = scorer.lower_bound(
+                tuple(placement for placement, _ in selected),
+                remaining_tasks[depth:], control, task_bounds=quality_bounds[depth:], **kwargs,
+            )
+            return (minimum, *quality) < best_rank
+
+        def candidates(depth: int) -> Iterator[Option]:
+            def allowed(delta, domain, prefix, tail, remaining):
+                return can_improve(
+                    depth, delta, domain=domain, prefix=prefix, tail=tail,
+                    teacher_count=remaining,
+                )
+
+            return ordered[depth].iterate(occupied, control, allowed)
+
+        stack = [candidates(0)]
         while stack:
             check_cancelled(control)
-            option = next(stack[-1], None)
+            depth = len(selected)
+            option = next(stack[-1], None) if can_improve(depth) else None
             if option is None:
                 stack.pop()
                 if selected:
-                    selected.pop()
+                    previous, _ = selected.pop()
+                    occupied.remove(previous)
                     costs.pop()
                 continue
             delta, placement, candidate = option
             cost = costs[-1] + delta
-            if best_rank is not None and cost > best_rank[0]:
+            if best_rank is not None and cost + suffix_costs[depth + 1] > best_rank[0]:
                 continue
             assignments = (*selected, (placement, candidate))
             entries = tuple(entry for _, entry in assignments)
@@ -321,8 +460,10 @@ class ExistingScheduleSolver:
                         break
             else:
                 selected.append((placement, candidate))
+                occupied.add(placement)
                 costs.append(cost)
-                stack.append(iter(choices[order[len(entries)]]))
+                stack.append(candidates(len(entries)))
+        check_cancelled(control)
         if best is None:
             if pinned_workloads:
                 return _infeasible(

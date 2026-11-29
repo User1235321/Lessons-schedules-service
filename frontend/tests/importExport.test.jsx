@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitForElementToBeRemoved, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { createResourceMapping, fileError, initialMapping, resources } from "../src/features/import-export/importModel.js";
@@ -166,8 +166,12 @@ describe("Экспорт и история", () => {
     expect(await screen.findByText(stored.original_name)).toBeTruthy();
     expect(fetchMock.mock.calls.some(([path]) => path === "/api/projects/42/files?category=EXPORT")).toBe(true);
     await user.click(screen.getByRole("button", { name: "Удалить schedule.xlsx" }));
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Отмена" }));
+    const dialog = screen.getByRole("dialog");
+    const closing = waitForElementToBeRemoved(dialog);
+    await user.click(within(dialog).getByRole("button", { name: "Отмена" }));
+    await closing;
     expect(removed).toBe(false);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
     await user.click(screen.getByRole("button", { name: "Удалить schedule.xlsx" }));
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Удалить" }));
     expect(await screen.findByText("Файлов пока нет.")).toBeTruthy();

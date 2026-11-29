@@ -52,6 +52,7 @@ class _Placement:
     subgroup: UUID | None
     students: int | None
     stream_id: UUID | None = None
+    workload_conflict: ScheduleConflict | None = None
 
     @property
     def lesson_type(self) -> str | None:
@@ -125,34 +126,87 @@ def _participant_targets(problem: ScheduleProblem):
     return targets
 
 
-def resolve_workload(entry: ScheduleEntry, problem: ScheduleProblem) -> WorkloadSnapshot | None:
-    if entry.workload_id is not None:
-        return next(
-            (workload for workload in problem.workloads if workload.id == entry.workload_id),
-            None,
-        )
-    if not (entry.subject_name and entry.participant_label and entry.lesson_type):
-        return None
-    subjects = {subject.id: subject.name for subject in problem.subjects}
+def _matching_workloads(
+    entry: ScheduleEntry, problem: ScheduleProblem
+) -> tuple[WorkloadSnapshot, ...]:
+    subject_label = _label(entry.subject_name)
+    participant_label = _label(entry.participant_label)
+    if entry.workload_id is None and not (subject_label and participant_label and entry.lesson_type):
+        return ()
+    subjects = {subject.id: _label(subject.name) for subject in problem.subjects}
     groups = {group.id: group.name for group in problem.groups}
     participants = {
-        WorkloadTargetKind.GROUP: groups,
+        WorkloadTargetKind.GROUP: {key: _label(name) for key, name in groups.items()},
         WorkloadTargetKind.SUBGROUP: {
-            subgroup.id: f"{groups[subgroup.group_id]} / {subgroup.name}"
+            subgroup.id: _label(f"{groups[subgroup.group_id]} / {subgroup.name}")
             for subgroup in problem.subgroups
             if subgroup.group_id in groups
         },
-        WorkloadTargetKind.STREAM: {stream.id: stream.name for stream in problem.streams},
+        WorkloadTargetKind.STREAM: {stream.id: _label(stream.name) for stream in problem.streams},
     }
-    matches = [
+    if entry.workload_id is not None:
+        workload = next(
+            (item for item in problem.workloads if item.id == entry.workload_id), None
+        )
+        if workload is None:
+            return ()
+        known_subject = subject_label is not None and subject_label in subjects.values()
+        known_participant = participant_label is not None and any(
+            participant_label in labels.values() for labels in participants.values()
+        )
+        if (
+            (entry.lesson_type is not None and entry.lesson_type != workload.lesson_type)
+            or (known_subject and subject_label != subjects.get(workload.subject_id))
+            or (
+                known_participant
+                and participant_label
+                != participants[workload.target.kind].get(workload.target.resource_id)
+            )
+        ):
+            return ()
+        return (workload,)
+    return tuple(
         workload
         for workload in problem.workloads
         if workload.lesson_type == entry.lesson_type
-        and _label(subjects.get(workload.subject_id)) == _label(entry.subject_name)
-        and _label(participants[workload.target.kind].get(workload.target.resource_id))
-        == _label(entry.participant_label)
-    ]
+        and subjects.get(workload.subject_id) == subject_label
+        and participants[workload.target.kind].get(workload.target.resource_id) == participant_label
+        and (entry.lesson_format is None or workload.lesson_format == entry.lesson_format)
+    )
+
+
+def resolve_workload(entry: ScheduleEntry, problem: ScheduleProblem) -> WorkloadSnapshot | None:
+    matches = _matching_workloads(entry, problem)
     return matches[0] if len(matches) == 1 else None
+
+
+def _unlinked_workload_conflict(
+    entry: ScheduleEntry,
+    matches: tuple[WorkloadSnapshot, ...],
+    workloads: dict[UUID, WorkloadSnapshot],
+) -> ScheduleConflict | None:
+    if len(matches) > 1:
+        return _conflict(
+            "WORKLOAD_AMBIGUOUS",
+            "Для занятия найдено несколько подходящих учебных нагрузок",
+            entry,
+            workload_ids=sorted(str(workload.id) for workload in matches),
+        )
+    if entry.workload_id is None:
+        return None
+    if entry.workload_id in workloads:
+        return _conflict(
+            "WORKLOAD_ID_MISMATCH",
+            "Указанная учебная нагрузка не соответствует данным занятия",
+            entry,
+            workload_id=str(entry.workload_id),
+        )
+    return _conflict(
+        "WORKLOAD_NOT_FOUND",
+        "Учебная нагрузка занятия отсутствует в проекте",
+        entry,
+        workload_id=str(entry.workload_id),
+    )
 
 
 def _placements(schedule: Schedule, problem: ScheduleProblem) -> Iterator[_Placement]:
@@ -163,14 +217,18 @@ def _placements(schedule: Schedule, problem: ScheduleProblem) -> Iterator[_Place
     targets = _participant_targets(problem)
     for entry in schedule.entries:
         workload = workloads.get(entry.workload_id)
-        if entry.workload_id is None and schedule.source is ScheduleSource.IMPORTED:
-            workload = resolve_workload(entry, problem)
+        workload_conflict = None
+        if schedule.source is ScheduleSource.IMPORTED:
+            candidates = _matching_workloads(entry, problem)
+            workload = candidates[0] if len(candidates) == 1 else None
+            if workload is None:
+                workload_conflict = _unlinked_workload_conflict(entry, candidates, workloads)
         if workload is None:
             matches = targets.get(_label(entry.participant_label), ())
             if len(matches) == 1:
-                yield _Placement(entry, None, *matches[0])
+                yield _Placement(entry, None, *matches[0], workload_conflict=workload_conflict)
             else:
-                yield _Placement(entry, None, (), None, None)
+                yield _Placement(entry, None, (), None, None, workload_conflict=workload_conflict)
             continue
         kind, target = workload.target.kind, workload.target.resource_id
         if kind is WorkloadTargetKind.SUBGROUP:
@@ -614,6 +672,8 @@ def validate_schedule(
         entry = placement.entry
         if placement.workload is not None:
             by_workload[placement.workload.id].append(entry)
+        if placement.workload_conflict is not None:
+            conflicts.append(placement.workload_conflict)
         if placement.workload is None and generated:
             conflicts.append(
                 _conflict(

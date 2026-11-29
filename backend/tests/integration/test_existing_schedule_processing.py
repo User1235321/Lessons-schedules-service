@@ -40,6 +40,67 @@ def storage(monkeypatch, container):
     return client
 
 
+def test_import_ambiguous_workload_and_explicit_id(api, storage):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    base = f"/projects/{project}"
+    group = created(api, base + "/groups", owner, {"name": "П-101", "student_count": 20})
+    subject = created(api, base + "/subjects", owner, {"name": "Физика"})
+    common = {
+        "subject_id": subject["id"],
+        "group_id": group["id"],
+        "lesson_type": "LECTURE",
+        "occurrences_per_cycle": 1,
+        "required_teacher_count": 1,
+    }
+    onsite = created(api, base + "/workloads", owner, {**common, "lesson_format": "ONSITE"})
+    remote = created(api, base + "/workloads", owner, {**common, "lesson_format": "REMOTE"})
+    original = dict(
+        lesson(9), subject_name=subject["name"], participant_label=group["name"],
+        lesson_type="LECTURE", teachers=[],
+    )
+
+    response = upload(api, owner, project, [original])
+    assert response.status_code == 200, response.text
+    result = response.json()
+    (conflict,) = result["validation"]["conflicts"]
+    assert conflict["code"] == "WORKLOAD_AMBIGUOUS"
+    assert set(conflict["details"]["workload_ids"]) == {onsite["id"], remote["id"]}
+    path = "/schedules/" + result["schedule_ids"][0]
+    (saved,) = api.get(path, headers=owner).json()["entries"]
+    assert saved["workload_id"] is None
+    assert api.post(path + "/validate", headers=owner).json() == result["validation"]
+
+    linked = dict(original, workload_id=onsite["id"], lesson_format="ONSITE")
+    response = upload(api, owner, project, [linked])
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["errors"] == []
+    path = "/schedules/" + result["schedule_ids"][0]
+    (saved,) = api.get(path, headers=owner).json()["entries"]
+    assert saved["workload_id"] == onsite["id"]
+    edited = api.patch(
+        f"{path}/entries/{saved['id']}", headers=owner, json={"lesson_format": "REMOTE"},
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["entry"]["workload_id"] == onsite["id"]
+    assert not any(
+        item["code"] in {"WORKLOAD_AMBIGUOUS", "WORKLOAD_ID_MISMATCH"}
+        for item in edited.json()["conflicts"]
+    )
+
+    incompatible = dict(linked, lesson_type="PRACTICE")
+    response = upload(api, owner, project, [incompatible])
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["imported_count"] == 1
+    (issue,) = result["errors"]
+    assert issue["field"] == "workload_id"
+    path = "/schedules/" + result["schedule_ids"][0]
+    (saved,) = api.get(path, headers=owner).json()["entries"]
+    assert saved["workload_id"] is None
+
+
 def test_import_and_validation_report_incomplete_subgroup_split(api, storage):
     owner = sign_in(api)
     project = new_project(api, owner)

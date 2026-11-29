@@ -35,7 +35,7 @@ from app.domain.scheduling.schedule import (
     TeacherAssignment,
 )
 from app.domain.scheduling.solver import SolverStatus
-from app.domain.scheduling.validation import validate_schedule
+from app.domain.scheduling.validation import resolve_workload, validate_schedule
 from app.domain.shared.week import Weekday
 from app.scheduling.reprocessing import ExistingScheduleSolver, _distance
 from tests.unit.test_feasible_solver import (
@@ -277,6 +277,110 @@ def test_import_without_workload_id_can_match_unique_workload():
     )
     assert result.status is SolverStatus.SOLVED
     assert result.variants[0].entries[0].workload_id == WORKLOAD
+
+
+@pytest.mark.parametrize("lesson_format", [LessonFormat.ONSITE, LessonFormat.REMOTE])
+def test_import_matches_workload_by_known_format(lesson_format):
+    onsite = workload(uuid4(), lesson_format=LessonFormat.ONSITE)
+    remote = workload()
+    data = problem(workloads=(onsite, remote))
+    original = replace(entry(9), workload_id=None, lesson_format=lesson_format)
+    expected = onsite if lesson_format is LessonFormat.ONSITE else remote
+
+    assert resolve_workload(original, data) == expected
+
+
+@pytest.mark.parametrize("same_format", [False, True])
+def test_import_ambiguous_workload_remains_unlinked(same_format):
+    first = workload()
+    second = workload(
+        uuid4(), lesson_format=LessonFormat.REMOTE if same_format else LessonFormat.ONSITE
+    )
+    data = problem(workloads=(first, second))
+    original = replace(
+        entry(9), workload_id=None, lesson_format=LessonFormat.REMOTE if same_format else None
+    )
+
+    assert resolve_workload(original, data) is None
+    (conflict,) = validate_schedule(schedule(original), data)
+    assert conflict.code == "WORKLOAD_AMBIGUOUS"
+    assert conflict.entry_ids == (original.id,)
+    assert set(conflict.details["workload_ids"]) == {str(first.id), str(second.id)}
+
+
+@pytest.mark.parametrize("job_type", [JobType.REOPTIMIZE_MIN_CHANGES, JobType.AUTO_REPAIR])
+def test_processing_matches_both_imported_formats(job_type):
+    onsite = workload(uuid4(), lesson_format=LessonFormat.ONSITE)
+    remote = workload()
+    room = RoomSnapshot(ROOM, "Аудитория", 30, RoomType.LECTURE, (window(),))
+    data = problem(
+        workloads=(onsite, remote),
+        rooms=(room,),
+        teachers=(teacher(availability=(window(time(9), time(11)),)),),
+    )
+    first = replace(
+        entry(9), workload_id=None, lesson_format=LessonFormat.ONSITE,
+        room_id=room.id, room_name=room.name,
+    )
+    second = replace(entry(10), workload_id=None)
+    source = ExistingScheduleInput(schedule=schedule(first, second))
+
+    assert not validate_schedule(source.schedule, data)
+    result = ExistingScheduleSolver().solve(source, job_type, data, RecordingControl())
+    assert result.status is SolverStatus.SOLVED
+    entries = result.variants[0].entries
+    assert [(item.id, item.workload_id, item.lesson_format) for item in entries] == [
+        (first.id, onsite.id, LessonFormat.ONSITE),
+        (second.id, remote.id, LessonFormat.REMOTE),
+    ]
+
+
+@pytest.mark.parametrize("job_type", [JobType.REOPTIMIZE_MIN_CHANGES, JobType.AUTO_REPAIR])
+def test_processing_rejects_ambiguous_import(job_type):
+    data = problem(workloads=(workload(), workload(uuid4())))
+    original = replace(entry(9), workload_id=None)
+    source = ExistingScheduleInput(schedule=schedule(original))
+
+    result = ExistingScheduleSolver().solve(source, job_type, data, RecordingControl())
+
+    assert result.status is SolverStatus.INFEASIBLE
+    assert not result.variants
+    assert str(original.id) in result.diagnostics[0].message
+
+
+def test_explicit_workload_id_takes_precedence_over_format():
+    onsite = workload(WORKLOAD, lesson_format=LessonFormat.ONSITE)
+    remote = workload(uuid4())
+    data = problem(workloads=(onsite, remote))
+    original = entry(9)
+
+    assert resolve_workload(original, data) == onsite
+    assert not any(
+        conflict.code in {"WORKLOAD_AMBIGUOUS", "WORKLOAD_ID_MISMATCH"}
+        for conflict in validate_schedule(schedule(original), data)
+    )
+    assert resolve_workload(replace(original, workload_id=None), data) == remote
+    unknown_format = replace(original, lesson_format=None, workload_id=None)
+    assert resolve_workload(unknown_format, problem(workloads=(remote,))) == remote
+
+
+@pytest.mark.parametrize("field", ["subject_name", "participant_label", "lesson_type"])
+def test_import_rejects_incompatible_explicit_id(field):
+    other = uuid4()
+    data = problem()
+    data = replace(
+        data,
+        subjects=(*data.subjects, SubjectSnapshot(other, "История")),
+        groups=(*data.groups, replace(data.groups[0], id=other, name="П-102")),
+    )
+    values = {"subject_name": "История", "participant_label": "П-102", "lesson_type": "LAB"}
+    original = replace(entry(9), **{field: values[field]})
+
+    assert resolve_workload(original, data) is None
+    conflicts = validate_schedule(schedule(original), data)
+    (conflict,) = [item for item in conflicts if item.code == "WORKLOAD_ID_MISMATCH"]
+    assert conflict.entry_ids == (original.id,)
+    assert conflict.details["workload_id"] == str(WORKLOAD)
 
 
 @pytest.mark.parametrize("job_type", [JobType.REOPTIMIZE_MIN_CHANGES, JobType.AUTO_REPAIR])

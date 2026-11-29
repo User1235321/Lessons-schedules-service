@@ -10,7 +10,7 @@ from app.application.shared.uow import UnitOfWork
 from app.domain.files import StoredFile
 from app.domain.scheduling.problem import ScheduleProblem
 from app.domain.scheduling.schedule import Schedule, ScheduleConflict, ScheduleEntry, ScheduleSource
-from app.domain.scheduling.validation import validate_schedule
+from app.domain.scheduling.validation import resolve_workload, validate_schedule
 from app.domain.shared.ids import ProjectId, ScheduleId, UserId
 
 
@@ -31,14 +31,24 @@ class ImportResult:
 
 def _normalize_entries(
     entries: list[ScheduleEntry], problem: ScheduleProblem
-) -> list[ScheduleEntry]:
+) -> tuple[list[ScheduleEntry], list[ImportIssue]]:
     workloads = {workload.id for workload in problem.workloads}
     rooms = {room.id: room.name for room in problem.rooms}
     teachers = {teacher.id: teacher.full_name for teacher in problem.teachers}
-    return [
-        replace(
+    normalized = []
+    errors = []
+    for entry in entries:
+        workload_id = entry.workload_id if entry.workload_id in workloads else None
+        if workload_id is not None and resolve_workload(entry, problem) is None:
+            errors.append(ImportIssue(
+                None,
+                "workload_id",
+                f"Для занятия {entry.id} указана несовместимая учебная нагрузка {workload_id}",
+            ))
+            workload_id = None
+        normalized.append(replace(
             entry,
-            workload_id=entry.workload_id if entry.workload_id in workloads else None,
+            workload_id=workload_id,
             room_id=entry.room_id if entry.room_id in rooms else None,
             room_name=rooms.get(entry.room_id, entry.room_name),
             teachers=tuple(
@@ -49,9 +59,8 @@ def _normalize_entries(
                 )
                 for assignment in entry.teachers
             ),
-        )
-        for entry in entries
-    ]
+        ))
+    return normalized, errors
 
 
 @dataclass
@@ -82,7 +91,8 @@ class ImportSchedule:
             conflicts = []
             if entries:
                 problem = load_validation_data(self.uow, project)
-                entries = _normalize_entries(entries, problem)
+                entries, normalization_errors = _normalize_entries(entries, problem)
+                errors.extend(normalization_errors)
                 schedule_id = ScheduleId(self.ids.new_id())
                 schedule = Schedule(
                     id=schedule_id,

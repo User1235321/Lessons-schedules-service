@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from redis.exceptions import ConnectionError
 
 from app.bootstrap.api import create_app
 from app.domain.scheduling.job import JobMessage, JobProgress, JobStatus, JobType, ResultOptions
@@ -40,6 +41,60 @@ def test_api_creates_reads_and_requests_cancellation(scheduling_context: tuple) 
         job = uow.jobs.get(project.id, message.job_id)
         assert job.result_options.top_n == 3
     assert container.job_state().is_cancel_requested(message.job_id)
+
+
+@pytest.mark.parametrize("status", [JobStatus.QUEUED, JobStatus.RUNNING])
+def test_repeated_cancel_does_not_depend_on_progress(
+    scheduling_context: tuple, monkeypatch, status: JobStatus
+) -> None:
+    container, owner, project = scheduling_context
+    job = container.create_generation_job().execute(owner.id, project.id, ResultOptions())
+    if status is JobStatus.RUNNING:
+        with container.uow() as uow:
+            uow.jobs.save(job.start(container.clock.now()))
+            uow.commit()
+    state = container.job_state()
+    state.set_progress(job.id, JobProgress(42))
+    client = TestClient(create_app(container))
+    auth = headers(container, owner.id)
+    url = f"/generation-jobs/{job.id}"
+    failed_read = Mock(side_effect=ConnectionError("progress unavailable"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(container.redis, "get", failed_read)
+        for _ in range(2):
+            response = client.post(f"{url}/cancel", headers=auth)
+            assert response.status_code == 202
+            assert response.json()["status"] == status.value
+            assert state.is_cancel_requested(job.id)
+            assert container.redis.ttl(f"schedule-job:{job.id}:cancel") == -1
+        failed_read.assert_not_called()
+        progress = client.get(url, headers=auth)
+        assert progress.status_code == 200
+        assert progress.json()["progress"] is None
+        failed_read.assert_called_once()
+        assert state.is_cancel_requested(job.id)
+
+    assert state.get_progress(job.id) == JobProgress(42)
+
+
+def test_cancel_write_failure_is_not_acknowledged(scheduling_context: tuple, monkeypatch) -> None:
+    container, owner, project = scheduling_context
+    job = container.create_generation_job().execute(owner.id, project.id, ResultOptions())
+    client = TestClient(create_app(container), raise_server_exceptions=False)
+    auth = headers(container, owner.id)
+    url = f"/generation-jobs/{job.id}/cancel"
+    failed_write = Mock(side_effect=ConnectionError("cancel unavailable"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(container.redis, "set", failed_write)
+        response = client.post(url, headers=auth)
+        assert response.status_code == 500
+        failed_write.assert_called_once()
+
+    assert not container.job_state().is_cancel_requested(job.id)
+    assert client.post(url, headers=auth).status_code == 202
+    assert container.job_state().is_cancel_requested(job.id)
 
 
 def test_job_queued_log_contains_job_id(scheduling_context: tuple, capsys) -> None:

@@ -84,5 +84,4 @@ class CancelGenerationJob:
             if job.is_terminal:
                 raise JobNotCancellable("Задание уже завершено", job_id=str(job_id))
             self.state.request_cancel(job_id)
-            progress = self.state.get_progress(job_id)
-        return JobView(job, progress)
+        return JobView(job, None)

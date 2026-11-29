@@ -11,7 +11,14 @@ from app.domain.scheduling.job import (
     ResultOptions,
 )
 from app.domain.scheduling.problem import ScheduleProblem
-from app.domain.scheduling.schedule import LessonFormat, Schedule, ScheduleEntry, ScheduleSource
+from app.domain.scheduling.schedule import (
+    LessonFormat,
+    Schedule,
+    ScheduleEntry,
+    ScheduleSource,
+    teacher_identities,
+    teacher_name_index,
+)
 from app.domain.scheduling.solver import (
     ScheduleVariant,
     SolverControl,
@@ -44,23 +51,12 @@ def _resource_equal(left_id, left_name, right_id, right_name) -> bool:
     return _label(left_name) == _label(right_name)
 
 
-def _teachers_preserved(original: ScheduleEntry, candidate: ScheduleEntry) -> bool:
-    remaining = list(candidate.teachers)
-    for teacher in original.teachers:
-        match = next(
-            (
-                item
-                for item in remaining
-                if _resource_equal(
-                    teacher.teacher_id, teacher.display_name, item.teacher_id, item.display_name
-                )
-            ),
-            None,
-        )
-        if match is None:
-            return False
-        remaining.remove(match)
-    return True
+def _teachers_preserved(
+    original: ScheduleEntry, candidate: ScheduleEntry, teacher_names: dict[str, set[UUID]]
+) -> bool:
+    original_ids = set(teacher_identities(original.teachers, teacher_names))
+    candidate_ids = set(teacher_identities(candidate.teachers, teacher_names))
+    return None not in original_ids and original_ids <= candidate_ids
 
 
 def _same_day(original: ScheduleEntry, candidate: ScheduleEntry) -> bool:
@@ -71,7 +67,13 @@ def _same_time(original: ScheduleEntry, candidate: ScheduleEntry) -> bool:
     return (original.start_time, original.end_time) == (candidate.start_time, candidate.end_time)
 
 
-def _distance(original: ScheduleEntry, candidate: ScheduleEntry) -> int:
+def _distance(
+    original: ScheduleEntry,
+    candidate: ScheduleEntry,
+    teacher_names: dict[str, set[UUID]] | None = None,
+) -> int:
+    if teacher_names is None:
+        teacher_names = teacher_name_index((), (original, candidate))
     return sum(
         (
             not _same_day(original, candidate),
@@ -82,7 +84,7 @@ def _distance(original: ScheduleEntry, candidate: ScheduleEntry) -> int:
             and not _resource_equal(
                 original.room_id, original.room_name, candidate.room_id, candidate.room_name
             ),
-            not _teachers_preserved(original, candidate),
+            not _teachers_preserved(original, candidate, teacher_names),
         )
     )
 
@@ -103,7 +105,9 @@ def _requirements_by_format(
     return result
 
 
-def _fixed_placement(original: ScheduleEntry, candidate: ScheduleEntry) -> bool:
+def _fixed_placement(
+    original: ScheduleEntry, candidate: ScheduleEntry, teacher_names: dict[str, set[UUID]]
+) -> bool:
     return (
         _same_day(original, candidate)
         and _same_time(original, candidate)
@@ -114,7 +118,7 @@ def _fixed_placement(original: ScheduleEntry, candidate: ScheduleEntry) -> bool:
                 original.room_id, original.room_name, candidate.room_id, candidate.room_name
             )
         )
-        and _teachers_preserved(original, candidate)
+        and _teachers_preserved(original, candidate, teacher_names)
     )
 
 
@@ -127,6 +131,7 @@ def _options(
     fixed: bool,
     pinned_fields: tuple[EntryPinField, ...],
     control: SolverControl,
+    teacher_names: dict[str, set[UUID]],
 ) -> list[tuple[int, Placement, ScheduleEntry]]:
     result = []
     formats = tuple(dict.fromkeys((original.lesson_format or default_format, default_format)))
@@ -136,13 +141,13 @@ def _options(
             continue
         for placement in iter_placements(requirement, problem.settings, control):
             entry = placement.to_entry(original.id)
-            if fixed and not _fixed_placement(original, entry):
+            if fixed and not _fixed_placement(original, entry, teacher_names):
                 continue
             if EntryPinField.DAY in pinned_fields and not _same_day(original, entry):
                 continue
             if EntryPinField.TIME in pinned_fields and not _same_time(original, entry):
                 continue
-            result.append((_distance(original, entry), placement, entry))
+            result.append((_distance(original, entry, teacher_names), placement, entry))
     return sorted(result, key=lambda item: item[0])
 
 
@@ -198,6 +203,10 @@ class ExistingScheduleSolver:
         )
         if mismatched:
             return _infeasible("Количество занятий не соответствует учебной нагрузке", mismatched)
+        teacher_names = teacher_name_index(
+            ((teacher.id, teacher.full_name) for teacher in problem.teachers),
+            source.schedule.entries,
+        )
         fixed = set(source.fixed_entry_ids)
         pins = {pin.entry_id: pin.fields for pin in source.pins}
         pinned_workloads = []
@@ -215,6 +224,7 @@ class ExistingScheduleSolver:
                 is_fixed,
                 pinned_fields,
                 control,
+                teacher_names,
             )
             if not options:
                 if pinned_fields:

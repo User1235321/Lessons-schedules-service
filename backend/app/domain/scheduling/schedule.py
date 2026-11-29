@@ -1,3 +1,5 @@
+from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, time
 from enum import StrEnum
@@ -56,9 +58,51 @@ class ScheduleEntry:
             self.room_id is not None or self.room_name is not None
         ):
             raise InvalidValue("Для дистанционного занятия аудитория не задаётся", field="room_id")
-        teacher_ids = [teacher.teacher_id for teacher in self.teachers if teacher.teacher_id]
+        teacher_ids = [
+            teacher.teacher_id for teacher in self.teachers if teacher.teacher_id is not None
+        ]
         if len(teacher_ids) != len(set(teacher_ids)):
             raise InvalidValue("Преподаватель назначен на занятие повторно", field="teachers")
+
+
+def teacher_label(value: str) -> str:
+    return " ".join(value.casefold().split())
+
+
+def teacher_name_index(
+    teachers: Iterable[tuple[UUID, str]], entries: Iterable[ScheduleEntry]
+) -> dict[str, set[UUID]]:
+    names: dict[str, set[UUID]] = defaultdict(set)
+    for teacher_id, name in teachers:
+        label = teacher_label(name)
+        if label:
+            names[label].add(teacher_id)
+    for entry in entries:
+        for teacher in entry.teachers:
+            label = teacher_label(teacher.display_name)
+            if teacher.teacher_id is not None and label:
+                names[label].add(teacher.teacher_id)
+    return names
+
+
+def teacher_identity(
+    assignment: TeacherAssignment, names: dict[str, set[UUID]]
+) -> UUID | str | None:
+    if assignment.teacher_id is not None:
+        return assignment.teacher_id
+    label = teacher_label(assignment.display_name)
+    if not label:
+        return None
+    matches = names.get(label, set())
+    if len(matches) == 1:
+        return next(iter(matches))
+    return None if matches else label
+
+
+def teacher_identities(
+    assignments: tuple[TeacherAssignment, ...], names: dict[str, set[UUID]]
+) -> tuple[UUID | str | None, ...]:
+    return tuple(teacher_identity(assignment, names) for assignment in assignments)
 
 
 @dataclass(frozen=True)

@@ -227,11 +227,16 @@ describe("Обработка существующего расписания", (
 
   it("отображает диагностику, если решение отсутствует", async () => {
     sessionStorage.setItem(processingKey, "processing-1");
-    const { fetchMock } = openEditor();
+    const { fetchMock } = openEditor(undefined, { resources: {
+      rooms, teachers, subjects: [{ id: "s1", name: "Химия" }],
+      groups: [{ id: "g1", name: "Группа Б", subgroups: [] }],
+      workloads: [{ id: "load-1", subject_id: "s1", lesson_type: "LECTURE", group_id: "g1" }],
+      constraints: [{ id: "constraint-1", constraint_type: "FIXED_DAY", scope: { type: "GROUP", id: "g1" } }]
+    } });
     mockProcessing(fetchMock, "COMPLETED", [{ message: "Фиксации несовместимы", workload_ids: ["load-1"], constraint_ids: ["constraint-1"] }]);
     expect(await screen.findByText("Фиксации несовместимы")).toBeTruthy();
-    expect(screen.getByText("Учебные нагрузки: load-1")).toBeTruthy();
-    expect(screen.getByText("Конфликтующие ограничения: constraint-1")).toBeTruthy();
+    expect(await screen.findByText(/Учебные нагрузки: Химия.*Группа Б/)).toBeTruthy();
+    expect(await screen.findByText(/Конфликтующие ограничения: Фиксированный день · Группа Б/)).toBeTruthy();
     await waitFor(() => expect(screen.getByText("Допустимое расписание не найдено.")).toBeTruthy());
     expect(screen.queryByRole("link", { name: "Открыть расписание" })).toBeNull();
   });

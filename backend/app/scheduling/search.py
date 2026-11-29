@@ -50,7 +50,7 @@ class ResourceOccupancy:
         if placement.room is not None:
             yield self.rooms, (placement.room.id, placement.week, placement.weekday)
 
-    def can_place(self, placement: Placement) -> bool:
+    def blocking_resource(self, placement: Placement) -> tuple[str, Placement] | None:
         subgroup = placement.requirements.participants.subgroup_id
         for group_id in placement.requirements.participants.group_ids:
             key = (group_id, placement.week, placement.weekday)
@@ -63,16 +63,18 @@ class ResourceOccupancy:
                 ):
                     continue
                 if _overlaps(placement, existing):
-                    return False
+                    return "группы", existing
         for teacher in placement.teachers:
             key = (teacher.id, placement.week, placement.weekday)
-            if any(_overlaps(placement, other) for other in self.teachers.get(key, ())):
-                return False
+            for other in self.teachers.get(key, ()):
+                if _overlaps(placement, other):
+                    return "преподавателя", other
         if placement.room is not None:
             key = (placement.room.id, placement.week, placement.weekday)
-            if any(_overlaps(placement, other) for other in self.rooms.get(key, ())):
-                return False
-        return True
+            for other in self.rooms.get(key, ()):
+                if _overlaps(placement, other):
+                    return "аудитории", other
+        return None
 
     def add(self, placement: Placement) -> None:
         for mapping, key in self._keys(placement):
@@ -87,6 +89,13 @@ class ResourceOccupancy:
 class SearchRejections:
     constraints: dict[UUID, tuple[UUID, ...]] = field(default_factory=dict)
 
+    occupied: dict[str, set[UUID]] = field(default_factory=dict)
+
+    def resource_conflict(self, resource: str, left: Placement, right: Placement) -> None:
+        self.occupied.setdefault(resource, set()).update(
+            (left.requirements.workload.id, right.requirements.workload.id)
+        )
+
     def record(self, constraint: ExtraConstraintSnapshot) -> None:
         workloads = (constraint.scope.resource_id,)
         if isinstance(
@@ -97,7 +106,13 @@ class SearchRejections:
 
     def diagnostic(self) -> SolverDiagnostic | None:
         if not self.constraints:
-            return None
+            if not self.occupied:
+                return None
+            return SolverDiagnostic(
+                "При поиске обнаружено пересечение занятий по занятости: "
+                + ", ".join(self.occupied),
+                tuple(sorted(set.union(*self.occupied.values()))),
+            )
         return SolverDiagnostic(
             "При поиске отклонялись размещения из-за указанных ограничений",
             tuple(sorted({item for values in self.constraints.values() for item in values})),
@@ -242,7 +257,10 @@ def find_placements(
             and placement.order_key <= selected[-1].order_key
         ):
             continue
-        if not occupied.can_place(placement):
+        blocked = occupied.blocking_resource(placement)
+        if blocked:
+            if rejections is not None:
+                rejections.resource_conflict(blocked[0], placement, blocked[1])
             continue
         if constrained is not None:
             rejected_by = constrained.rejections(placement, depth)

@@ -5,11 +5,11 @@ import ErrorState from "../../../components/ErrorState.jsx";
 import LoadingState from "../../../components/LoadingState.jsx";
 import { exportProject, exportSchedule } from "../api.js";
 import { saveFile } from "../fileDownload.js";
-import { scheduleLabel, useProjectSchedules } from "../useProjectSchedules.js";
+import { scheduleLabel, useProjectSchedules } from "../../schedule-viewer/useProjectSchedules.js";
 
 const formats = ["json", "csv", "xlsx", "ods"];
 
-export default function ExportForm({ projectId }) {
+export default function ExportForm({ projectId, onBusyChange }) {
   const [scope, setScope] = useState("SCHEDULE");
   const [format, setFormat] = useState("json");
   const [scheduleId, setScheduleId] = useState("");
@@ -24,6 +24,7 @@ export default function ExportForm({ projectId }) {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
+    onBusyChange(true);
     setError(null);
     try {
       await operation();
@@ -32,6 +33,7 @@ export default function ExportForm({ projectId }) {
     } finally {
       pending.current = false;
       setBusy(false);
+      onBusyChange(false);
     }
   }
 

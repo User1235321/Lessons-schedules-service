@@ -11,7 +11,7 @@ export default function ColumnMapping({ mode, preview, columns, onChange, disabl
     <Stack spacing={1} sx={{ maxWidth: 520 }}>
       <Typography color="text.secondary" variant="body2">
         {mode === "RESOURCE"
-          ? "Поля, обязательные для создания, отмечены звёздочкой. Для обновления укажите ID записи и изменяемые поля."
+          ? "Поля, обязательные для создания, отмечены звёздочкой. Для обновления укажите ID записи и изменяемые поля. Колонка id используется как идентификатор, даже если её явно не сопоставить."
           : "Сопоставьте обязательные поля. Несопоставленные поля не импортируются."}
       </Typography>
       {fields.map(([field, label, required]) => (

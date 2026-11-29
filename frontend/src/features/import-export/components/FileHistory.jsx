@@ -18,7 +18,7 @@ function sizeLabel(bytes) {
   return `${(bytes / 1024 ** 2).toFixed(1)} МиБ`;
 }
 
-export default function FileHistory({ projectId }) {
+export default function FileHistory({ projectId, onBusyChange }) {
   const [category, setCategory] = useState("");
   const [files, setFiles] = useState(null);
   const [loadError, setLoadError] = useState(null);
@@ -47,12 +47,14 @@ export default function FileHistory({ projectId }) {
   async function download(file) {
     setActionError(null);
     setDownloading(file.id);
+    onBusyChange(true);
     try {
       await saveFile(file);
     } catch (failure) {
       setActionError(failure.message);
     } finally {
       setDownloading(null);
+      onBusyChange(false);
     }
   }
 
@@ -87,13 +89,14 @@ export default function FileHistory({ projectId }) {
               <TableCell><Stack direction="row">
                 <Button size="small" disabled={downloading !== null} onClick={() => download(file)}
                   aria-label={`Скачать ${file.original_name}`}>Скачать</Button>
-                <Button size="small" color="error" onClick={() => setDeletion(file)}
+                <Button size="small" color="error" disabled={downloading !== null}
+                  onClick={() => { setDeletion(file); onBusyChange(true); }}
                   aria-label={`Удалить ${file.original_name}`}>Удалить</Button>
               </Stack></TableCell>
             </TableRow>)}</TableBody>
           </Table>
         </TableContainer>}
-      <ConfirmDialog open={Boolean(deletion)} title="Удалить файл?" onClose={() => setDeletion(null)}
+      <ConfirmDialog open={Boolean(deletion)} title="Удалить файл?" onClose={() => { setDeletion(null); onBusyChange(false); }}
         onConfirm={async () => { await deleteFile(deletion.id); await load(); }}>
         {deletion?.original_name}
       </ConfirmDialog>

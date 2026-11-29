@@ -7,7 +7,7 @@ import { Link as RouterLink, useNavigate, useParams } from "react-router";
 import { paths } from "../../../app/paths.js";
 import ErrorState from "../../../components/ErrorState.jsx";
 import LoadingState from "../../../components/LoadingState.jsx";
-import { scheduleLabel, useProjectSchedules } from "../../import-export/useProjectSchedules.js";
+import { scheduleLabel, useProjectSchedules } from "../useProjectSchedules.js";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 

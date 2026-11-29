@@ -1,11 +1,11 @@
 from pathlib import PurePath
-from zipfile import BadZipFile
 from typing import Annotated, Literal
 from uuid import UUID
+from zipfile import BadZipFile
 
 from fastapi import APIRouter, Form, UploadFile
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from python_calamine import CalamineError
-from pydantic import TypeAdapter, ValidationError
 
 from app.api.deps import CurrentUserDep, UseCasesDep
 from app.api.schemas.column_mapping import validate_mapping
@@ -19,6 +19,12 @@ from app.domain.shared.errors import InvalidValue
 from app.domain.shared.ids import ProjectId
 
 router = APIRouter(tags=["imports"])
+
+
+class ImportPreviewResponse(BaseModel):
+    columns: list[str]
+    fields: list[str]
+    required: list[str]
 
 
 def read_upload(file: UploadFile) -> tuple[str, str, bytes]:
@@ -40,7 +46,7 @@ def preview_import(
     user_id: CurrentUserDep,
     use_cases: UseCasesDep,
     resource: Annotated[str | None, Form()] = None,
-) -> dict[str, list[str]]:
+) -> ImportPreviewResponse:
     use_cases.get_project().execute(user_id, ProjectId(project_id))
     if (import_mode == "RESOURCE") != (resource is not None) or (
         resource is not None and resource not in SCHEMAS
@@ -58,7 +64,7 @@ def preview_import(
         create, update = SCHEMAS[resource]
         fields = ["id", *dict.fromkeys([*create.model_fields, *update.model_fields])]
         required = [name for name, field in create.model_fields.items() if field.is_required()]
-    return {"columns": columns, "fields": fields, "required": required}
+    return ImportPreviewResponse(columns=columns, fields=fields, required=required)
 
 
 @router.post("/projects/{project_id}/imports")

@@ -12,6 +12,7 @@ export default function FilesPage() {
   const { updateProject } = useOutletContext();
   const [params] = useSearchParams();
   const [tab, setTab] = useState("import");
+  const [busy, setBusy] = useState(false);
   const [refreshError, setRefreshError] = useState(null);
 
   async function refreshProject(result, mode) {
@@ -29,15 +30,16 @@ export default function FilesPage() {
       <Typography component="h2" variant="h5">Импорт и экспорт</Typography>
       <Tabs value={tab} onChange={(_, value) => setTab(value)} aria-label="Файловые операции"
         variant="scrollable" scrollButtons="auto">
-        <Tab value="import" label="Импорт" />
-        <Tab value="export" label="Экспорт" />
-        <Tab value="history" label="История файлов" />
+        <Tab value="import" label="Импорт" disabled={busy && tab !== "import"} />
+        <Tab value="export" label="Экспорт" disabled={busy && tab !== "export"} />
+        <Tab value="history" label="История файлов" disabled={busy && tab !== "history"} />
       </Tabs>
       {refreshError && <Alert severity="warning">Не удалось обновить сведения о проекте: {refreshError}</Alert>}
       {tab === "import" && <ScheduleImportForm key={projectId} projectId={projectId}
-        initialMode={params.get("restore") === "1" ? "PROJECT" : "SCHEDULE"} onImported={refreshProject} />}
-      {tab === "export" && <ExportForm key={projectId} projectId={projectId} />}
-      {tab === "history" && <FileHistory key={projectId} projectId={projectId} />}
+        initialMode={params.get("restore") === "1" ? "PROJECT" : "SCHEDULE"} onImported={refreshProject}
+        onBusyChange={setBusy} />}
+      {tab === "export" && <ExportForm key={projectId} projectId={projectId} onBusyChange={setBusy} />}
+      {tab === "history" && <FileHistory key={projectId} projectId={projectId} onBusyChange={setBusy} />}
     </Stack>
   );
 }

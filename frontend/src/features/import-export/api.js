@@ -60,6 +60,3 @@ export function previewImport(projectId, file, mode, resource) {
   return api.post(`${projectPath(projectId)}/imports/preview`, body);
 }
 
-export function listSchedules(projectId, options) {
-  return api.get(`${projectPath(projectId)}/schedules`, options);
-}

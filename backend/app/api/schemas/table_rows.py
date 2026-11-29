@@ -1,6 +1,5 @@
 import csv
 import json
-from contextlib import closing
 from io import BytesIO, StringIO
 from itertools import islice
 from zipfile import BadZipFile, ZipFile
@@ -52,14 +51,15 @@ def _csv_delimiter(data: str) -> str:
     return max(candidates)[1] if candidates else ","
 
 
-def table_rows(content: bytes, extension: str, json_key: str = "entries", on_columns=None):
+def table_rows(content: bytes, extension: str, json_key: str = "entries", *, headers_only=False):
     if extension == "json":
         data = json.loads(content.decode("utf-8-sig"))
         rows = data.get(json_key) if isinstance(data, dict) else data
         if not isinstance(rows, list):
             raise ValueError("Ожидается массив строк")
-        if on_columns is not None:
-            on_columns(dict.fromkeys(key for row in rows if isinstance(row, dict) for key in row))
+        if headers_only:
+            yield 1, dict.fromkeys(key for row in rows if isinstance(row, dict) for key in row)
+            return
         yield from enumerate(rows, 1)
         return
     if extension == "csv":
@@ -71,8 +71,9 @@ def table_rows(content: bytes, extension: str, json_key: str = "entries", on_col
         try:
             headers = next(reader, [])
             _check_headers(headers)
-            if on_columns is not None:
-                on_columns(headers)
+            if headers_only:
+                yield 1, dict.fromkeys(headers)
+                return
             while True:
                 index = reader.line_num + 1
                 row = next(reader, None)
@@ -101,8 +102,9 @@ def table_rows(content: bytes, extension: str, json_key: str = "entries", on_col
         rows = iter(sheet.iter_rows())
         headers = next(rows, [])
         _check_headers(headers)
-        if on_columns is not None:
-            on_columns(headers)
+        if headers_only:
+            yield 1, dict.fromkeys(headers)
+            return
         for index, row in enumerate(rows, 2):
             if any(value not in (None, "") for value in row):
                 yield index, dict(zip(headers, row))
@@ -118,15 +120,12 @@ def import_rows(content: bytes, extension: str, json_key: str = "entries"):
 
 
 def table_columns(content: bytes, extension: str, json_key: str = "entries") -> list[str]:
-    columns = []
-
-    def collect(headers):
-        columns.extend(
-            name for name in headers if isinstance(name, str) and name and name != CSV_ESCAPED_COLUMNS
-        )
-
-    with closing(table_rows(content, extension, json_key, collect)) as rows:
-        next(rows, None)
+    rows = table_rows(content, extension, json_key, headers_only=True)
+    _, headers = next(rows, (None, {}))
+    rows.close()
+    columns = [
+        name for name in headers if isinstance(name, str) and name and name != CSV_ESCAPED_COLUMNS
+    ]
     if not columns:
         raise ValueError("В файле отсутствуют именованные столбцы")
     return columns

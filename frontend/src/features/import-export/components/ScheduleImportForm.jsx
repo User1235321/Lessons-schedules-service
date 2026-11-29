@@ -14,7 +14,7 @@ import ImportResult from "./ImportResult.jsx";
 const modes = [["SCHEDULE", "Расписание"], ["RESOURCE", "Ресурсы"], ["PROJECT", "Полный проект"]];
 const labels = { SCHEDULE: "Импортировать расписание", RESOURCE: "Импортировать ресурсы", PROJECT: "Восстановить проект" };
 
-export default function ScheduleImportForm({ projectId, onImported, initialMode = "SCHEDULE" }) {
+export default function ScheduleImportForm({ projectId, onImported, onBusyChange, initialMode = "SCHEDULE" }) {
   const { user } = useAuth();
   const [mode, setMode] = useState(initialMode);
   const [resource, setResource] = useState("subjects");
@@ -48,6 +48,7 @@ export default function ScheduleImportForm({ projectId, onImported, initialMode 
     }
     pending.current = true;
     setBusy(action);
+    onBusyChange(true);
     try {
       await operation();
     } catch (failure) {
@@ -55,6 +56,7 @@ export default function ScheduleImportForm({ projectId, onImported, initialMode 
     } finally {
       pending.current = false;
       setBusy(null);
+      onBusyChange(false);
     }
   }
 
@@ -85,7 +87,8 @@ export default function ScheduleImportForm({ projectId, onImported, initialMode 
         id, project_id: projectId.toLowerCase(), source: "IMPORTED", result_index: null
       })));
       setResult(response);
-      onImported?.(response, mode);
+      if (mode === "PROJECT" && !response.errors.length && response.imported_count) setConfirmed(false);
+      await onImported?.(response, mode);
     });
   }
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { listSchedules } from "./api.js";
+import { api } from "../../api/client.js";
 
 export function useProjectSchedules(projectId) {
   const [schedules, setSchedules] = useState(null);
@@ -11,7 +11,7 @@ export function useProjectSchedules(projectId) {
     const controller = new AbortController();
     setSchedules(null);
     setError(null);
-    listSchedules(projectId, { signal: controller.signal }).then((data) => {
+    api.get(`/projects/${encodeURIComponent(projectId)}/schedules`, { signal: controller.signal }).then((data) => {
       if (!controller.signal.aborted) setSchedules(data);
     }).catch((failure) => {
       if (!controller.signal.aborted) setError(failure);

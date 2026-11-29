@@ -107,6 +107,23 @@ describe("Teachers section", () => {
     expect(fetchMock.mock.calls.some(isTeacherWrite)).toBe(false);
   });
 
+  it("shows the full nested path and reason returned by the API", async () => {
+    const { user, fetchMock } = openTeachers();
+    const list = await table();
+    await user.click(within(list).getByRole("button", { name: "Изменить: Иванов Иван Иванович" }));
+    const dialog = await screen.findByRole("dialog", { name: "Изменить преподавателя" });
+    const fallback = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((url, init) => init?.method === "PATCH"
+      ? Promise.resolve(Response.json({
+          code: "VALIDATION_ERROR", message: "Проверьте введённые данные",
+          details: { fields: [{ field: "availability.0.end", reason: "Время вне интервала" }] }
+        }, { status: 422 }))
+      : fallback(url, init));
+    await user.click(within(dialog).getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(within(dialog).getByRole("alert").textContent)
+      .toContain("availability.0.end — Время вне интервала"));
+  });
+
   it("edits a teacher and sends the full sets", async () => {
     const { user, fetchMock } = openTeachers();
     const list = await table();

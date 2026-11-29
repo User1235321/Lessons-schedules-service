@@ -48,6 +48,8 @@ def entry_to_row(entry: ScheduleEntry, schedule_id: ScheduleId, position: int) -
         end_time=entry.end_time,
         room_id=entry.room_id,
         room_name=entry.room_name,
+        room_assignment_known=entry.room_assignment_known,
+        teacher_assignments_known=entry.teacher_assignments_known,
     )
 
 
@@ -67,6 +69,8 @@ def entry_to_domain(
         end_time=row.end_time,
         room_id=row.room_id,
         room_name=row.room_name,
+        room_assignment_known=row.room_assignment_known,
+        teacher_assignments_known=row.teacher_assignments_known,
         teachers=tuple(
             TeacherAssignment(teacher.display_name, teacher.teacher_id) for teacher in teachers
         ),

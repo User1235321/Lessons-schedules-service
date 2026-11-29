@@ -29,7 +29,7 @@ export default function ResourceFormDialog({
         <DialogTitle>{title}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 1 }}>
-            {form.formError && <Alert severity="error">{form.formError}</Alert>}
+            {form.formError && <Alert severity="error" sx={{ whiteSpace: "pre-line" }}>{form.formError}</Alert>}
             {children}
           </Stack>
         </DialogContent>

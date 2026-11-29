@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import time
 from uuid import UUID
 
@@ -217,7 +218,10 @@ def test_group_scope_also_applies_to_subgroup_but_not_other_groups() -> None:
             workload(THIRD, target=OTHER_GROUP),
         ),
         groups=(GroupSnapshot(GROUP, "А", 20), GroupSnapshot(OTHER_GROUP, "Б", 20)),
-        subgroups=(SubgroupSnapshot(SUBGROUP, GROUP, "А1", 10),),
+        subgroups=(
+            SubgroupSnapshot(SUBGROUP, GROUP, "А1", 10),
+            SubgroupSnapshot(UUID(int=6), GROUP, "А2", 10),
+        ),
         constraints=(
             constraint(
                 ConstraintKind.MIN_START_TIME,
@@ -414,6 +418,19 @@ def test_before_validator_requires_all_source_occurrences_before_first_target() 
     assert not list(constraint_conflicts(rule, first, second, True))
     assert list(constraint_conflicts(rule, first + [entry(4, FIRST, 11)], second, True))
     assert list(constraint_conflicts(rule, [entry(5, FIRST, 8, "EVEN")], second, True))
+
+
+def test_minimum_gap_checks_every_pair_and_accepts_exact_boundary() -> None:
+    rule = constraint(ConstraintKind.MIN_GAP, MinimumGapParameters(SECOND, 1))
+    first = replace(entry(1, FIRST, 0), end_time=time(0, 1, microsecond=2))
+    second = replace(entry(2, SECOND, 0), start_time=time(0, 2, microsecond=2))
+    later = entry(3, FIRST, 10)
+
+    assert not list(constraint_conflicts(rule, [first, later], [second], True))
+
+    too_close = replace(first, end_time=time(0, 1, microsecond=3))
+    conflicts = list(constraint_conflicts(rule, [too_close, later], [second], True))
+    assert [conflict.entry_ids for conflict in conflicts] == [(first.id, second.id)]
 
 
 def test_before_with_reversed_fixed_days_identifies_all_constraints() -> None:

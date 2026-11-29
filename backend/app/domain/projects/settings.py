@@ -60,6 +60,10 @@ class TimeMode:
     def step(cls, minutes: int) -> "TimeMode":
         return cls(TimeModeKind.STEP, minutes)
 
+    @property
+    def grid_step_minutes(self) -> int:
+        return self.step_minutes if self.step_minutes is not None else 60
+
 
 class DurationModeKind(StrEnum):
     UNIFORM = "UNIFORM"  # одна длительность у всех занятий проекта

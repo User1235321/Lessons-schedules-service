@@ -77,7 +77,7 @@ def test_later_best_wins_and_equal_variants_keep_discovery_order_at_cutoff() -> 
         (ResultOptions(), [12]),
         (ResultOptions(ResultMode.TOP_N, 1), [12]),
         (ResultOptions(ResultMode.TOP_N, 3), [12, 13, 9]),
-        (ResultOptions(ResultMode.TOP_N, 100), [12, 13, 9, 10, 11]),
+        (ResultOptions(ResultMode.TOP_N, 2_147_483_647), [12, 13, 9, 10, 11]),
     ]:
         result = solve(source, options)
         assert result.status is SolverStatus.SOLVED

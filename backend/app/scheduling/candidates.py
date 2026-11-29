@@ -5,14 +5,19 @@ from itertools import combinations
 from typing import Literal
 from uuid import UUID
 
-from app.domain.projects.settings import DurationModeKind, ProjectSettings, TimeModeKind
+from app.domain.projects.settings import DurationModeKind, ProjectSettings
 from app.domain.scheduling.constraint_validation import (
     applies_to_workload,
     constraint_conflicts,
     covered_by,
 )
 from app.domain.scheduling.constraints import ConstraintKind, ExtraConstraintSnapshot
-from app.domain.scheduling.problem import ScheduleProblem, WorkloadSnapshot, WorkloadTargetKind
+from app.domain.scheduling.problem import (
+    INCOMPLETE_SUBGROUP_MESSAGE,
+    ScheduleProblem,
+    WorkloadSnapshot,
+    WorkloadTargetKind,
+)
 from app.domain.scheduling.resources import (
     GroupSnapshot,
     RoomSnapshot,
@@ -193,6 +198,7 @@ def prepare_requirements(
     subjects = {subject.id: subject.name for subject in problem.subjects}
     groups = {group.id: group for group in problem.groups}
     subgroups = {subgroup.id: subgroup for subgroup in problem.subgroups}
+    incomplete_subgroups = problem.incomplete_subgroup_ids()
     streams = {stream.id: (stream.name, stream.group_ids) for stream in problem.streams}
     requirements: list[LessonRequirements] = []
     diagnostics: list[SolverDiagnostic] = []
@@ -217,6 +223,8 @@ def prepare_requirements(
             reason = "Для учебной нагрузки не найдена дисциплина"
         elif participants is None:
             reason = "Для учебной нагрузки не найдены участники"
+        elif participants.subgroup_id in incomplete_subgroups:
+            reason = INCOMPLETE_SUBGROUP_MESSAGE
         elif duration is None or duration <= 0 or duration >= 1440:
             reason = "Для учебной нагрузки не задана допустимая длительность"
         elif len(teachers) < workload.required_teacher_count:
@@ -259,11 +267,7 @@ def prepare_requirements(
 def time_slots(
     settings: ProjectSettings, duration: int
 ) -> Iterator[tuple[Literal["ODD", "EVEN"], Weekday, time, time]]:
-    step = (
-        60
-        if settings.time_mode.kind is TimeModeKind.HOUR_START
-        else settings.time_mode.step_minutes
-    )
+    step = settings.time_mode.grid_step_minutes
     for week, days in (
         ("ODD", settings.cycle.odd_week_days),
         ("EVEN", settings.cycle.even_week_days),

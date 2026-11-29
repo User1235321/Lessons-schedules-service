@@ -511,6 +511,20 @@ describe("Generation: returning to the page", () => {
     expect(fetchMock.mock.calls.filter(isJobGet)).toHaveLength(1);
   });
 
+  it("accepts fresh progress even when the percentage stays the same", async () => {
+    sessionStorage.setItem("generation-job:42", "job-1");
+    const fetchMock = stubBackend({ job: RUNNING() });
+    const { result } = renderHook(() => useGenerationJob("42"));
+    await waitFor(() => expect(result.current.job?.progress).toBe(60));
+    const previous = result.current.job;
+
+    await nextPoll();
+
+    await waitFor(() => expect(result.current.job).not.toBe(previous));
+    expect(result.current.job).toEqual(previous);
+    expect(fetchMock.mock.calls.filter(isJobGet)).toHaveLength(2);
+  });
+
   it("forgets a job that no longer exists", async () => {
     sessionStorage.setItem("generation-job:42", "job-gone");
 

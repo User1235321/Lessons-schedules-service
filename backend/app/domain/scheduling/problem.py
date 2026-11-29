@@ -17,6 +17,8 @@ from app.domain.scheduling.resources import (
 from app.domain.scheduling.schedule import LessonFormat
 from app.domain.shared.errors import Conflict, InvalidValue
 
+INCOMPLETE_SUBGROUP_MESSAGE = "Для разделения группы нужны как минимум две подгруппы"
+
 
 class WorkloadTargetKind(StrEnum):
     GROUP = "GROUP"
@@ -95,6 +97,10 @@ class ScheduleProblem:
     workloads: tuple[WorkloadSnapshot, ...] = ()
     constraints: tuple[ExtraConstraintSnapshot, ...] = ()
     optimization_criteria: tuple[OptimizationCriterionSnapshot, ...] = ()
+
+    def incomplete_subgroup_ids(self) -> set[UUID]:
+        counts = Counter(subgroup.group_id for subgroup in self.subgroups)
+        return {subgroup.id for subgroup in self.subgroups if counts[subgroup.group_id] == 1}
 
     def check_size_limits(self) -> None:
         for field, actual, limit in (

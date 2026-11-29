@@ -152,6 +152,12 @@ def test_streams_lifecycle_and_group_membership(api: TestClient) -> None:
     assert set(updated.json()["group_ids"]) == {first["id"], second["id"]}
     assert len(updated.json()["group_ids"]) == 2
 
+    reduced = api.patch(
+        f"{endpoint}/{stream['id']}", json={"group_ids": [second["id"]]}, headers=user
+    )
+    assert reduced.status_code == 200
+    assert reduced.json()["group_ids"] == [second["id"]]
+
     unknown = api.patch(
         f"{endpoint}/{stream['id']}",
         json={"group_ids": [str(uuid4())]},

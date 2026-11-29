@@ -123,7 +123,13 @@ def test_processing_uses_queued_snapshot_and_returns_owned_result(
         lesson_format="REMOTE",
         teachers=[{"teacher_id": teacher["id"], "display_name": teacher["full_name"]}],
     )
-    result = upload(api, owner, project, [first, first]).json()
+    rows = [first, first]
+    if body.get("mode") == "FULL":
+        rows = [dict(
+            first, workload_id=None, subject_name="Старая дисциплина",
+            lesson_format="ONSITE", weekday="SUNDAY",
+        )]
+    result = upload(api, owner, project, rows).json()
     path = "/schedules/" + result["schedule_ids"][0]
     initial = api.get(path, headers=owner).json()
     fixed = initial["entries"][0]["id"]
@@ -180,6 +186,7 @@ def test_processing_uses_queued_snapshot_and_returns_owned_result(
     assert variant["source"] == "GENERATED"
     assert variant["entries"][0]["subject_name"] == "Физика"
     assert all(entry["workload_id"] == workload["id"] for entry in variant["entries"])
+    assert all(entry["lesson_format"] == "REMOTE" for entry in variant["entries"])
     assert len(variant["entries"]) == 2
     assert (
         api.post("/schedules/" + variant["id"] + "/validate", headers=owner).json()["status"]

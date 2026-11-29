@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 
 from app.domain.scheduling.job import (
+    MAX_TOP_N,
     Job,
     JobProgress,
     JobStatus,
@@ -69,12 +70,15 @@ def queued_job() -> Job:
 def test_single_and_top_n_limit_the_number_of_results() -> None:
     assert ResultOptions().limit == 1
     assert ResultOptions(ResultMode.TOP_N, top_n=5).limit == 5
+    assert ResultOptions(ResultMode.TOP_N, top_n=MAX_TOP_N).limit == MAX_TOP_N
 
     for options in (
         {"mode": ResultMode.TOP_N},
         {"mode": ResultMode.TOP_N, "top_n": 0},
         {"mode": ResultMode.TOP_N, "top_n": -1},
-        {"mode": ResultMode.TOP_N, "top_n": 2_147_483_648},
+        {"mode": ResultMode.TOP_N, "top_n": True},
+        {"mode": ResultMode.TOP_N, "top_n": 1.5},
+        {"mode": ResultMode.TOP_N, "top_n": MAX_TOP_N + 1},
         {"mode": ResultMode.SINGLE, "top_n": 1},
     ):
         with pytest.raises(InvalidValue) as error:

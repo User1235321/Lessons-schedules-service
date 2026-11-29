@@ -35,12 +35,12 @@ def test_too_long_email_is_rejected() -> None:
         Email("a" * 250 + "@x.ru")
 
 
-@pytest.mark.parametrize("password", ["123456", "x" * 20, "пароль"])
+@pytest.mark.parametrize("password", ["123456", "x" * 20, "пароль", "🔑" * 20])
 def test_password_of_6_to_20_characters_is_accepted(password: str) -> None:  # F_Auth_2
     check_new_password(password)
 
 
-@pytest.mark.parametrize("password", ["", "12345", "x" * 21])
+@pytest.mark.parametrize("password", ["", "12345", "x" * 21, "🔑" * 5, "🔑" * 21])
 def test_password_of_other_length_is_rejected(password: str) -> None:  # F_Auth_2, F_Valid_1
     with pytest.raises(InvalidValue) as error:
         check_new_password(password)

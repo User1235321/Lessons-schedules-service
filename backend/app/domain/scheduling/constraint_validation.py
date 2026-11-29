@@ -21,6 +21,7 @@ from app.domain.scheduling.schedule import ScheduleConflict, ScheduleEntry
 from app.domain.shared.week import Weekday
 
 _DAY_NUMBER = {day: index for index, day in enumerate(Weekday)}
+_MICROSECONDS_PER_SECOND = 1_000_000
 _REASONS = {
     ConstraintKind.MIN_START_TIME: "Занятие начинается раньше разрешённого времени",
     ConstraintKind.MAX_END_TIME: "Занятие заканчивается позже разрешённого времени",
@@ -81,12 +82,16 @@ def covered_by(windows: tuple[WeeklyWindow, ...], entry: ScheduleEntry) -> bool:
 
 
 def seconds(value: time) -> float:
-    return value.hour * 3600 + value.minute * 60 + value.second + value.microsecond / 1_000_000
+    return _clock_seconds(value) + value.microsecond / _MICROSECONDS_PER_SECOND
 
 
-def _cycle_seconds(entry: ScheduleEntry, value: time) -> float:
+def _clock_seconds(value: time) -> int:
+    return value.hour * 3600 + value.minute * 60 + value.second
+
+
+def _cycle_microseconds(entry: ScheduleEntry, value: time) -> int:
     day = _DAY_NUMBER[entry.weekday] + (7 if entry.week == "EVEN" else 0)
-    return day * 86400 + seconds(value)
+    return (day * 86400 + _clock_seconds(value)) * _MICROSECONDS_PER_SECOND + value.microsecond
 
 
 def _adjacent(left: ScheduleEntry, right: ScheduleEntry) -> bool:
@@ -97,10 +102,10 @@ def _adjacent(left: ScheduleEntry, right: ScheduleEntry) -> bool:
     )
 
 
-def _gap(left: ScheduleEntry, right: ScheduleEntry) -> float:
+def _gap_microseconds(left: ScheduleEntry, right: ScheduleEntry) -> int:
     return max(
-        _cycle_seconds(right, right.start_time) - _cycle_seconds(left, left.end_time),
-        _cycle_seconds(left, left.start_time) - _cycle_seconds(right, right.end_time),
+        _cycle_microseconds(right, right.start_time) - _cycle_microseconds(left, left.end_time),
+        _cycle_microseconds(left, left.start_time) - _cycle_microseconds(right, right.end_time),
     )
 
 
@@ -122,11 +127,11 @@ def _violations(
             if complete:
                 yield tuple(entries + related), {}
             return
-        last_source = max(entries, key=lambda entry: _cycle_seconds(entry, entry.end_time))
-        first_related = min(related, key=lambda entry: _cycle_seconds(entry, entry.start_time))
-        if last_source.id == first_related.id or _cycle_seconds(
+        last_source = max(entries, key=lambda entry: _cycle_microseconds(entry, entry.end_time))
+        first_related = min(related, key=lambda entry: _cycle_microseconds(entry, entry.start_time))
+        if last_source.id == first_related.id or _cycle_microseconds(
             last_source, last_source.end_time
-        ) > _cycle_seconds(first_related, first_related.start_time):
+        ) > _cycle_microseconds(first_related, first_related.start_time):
             yield (last_source, first_related), {}
         return
     for entry in entries:
@@ -152,8 +157,9 @@ def _violations(
                     yield (entry, other), {}
             continue
         elif isinstance(params, MinimumGapParameters):
+            minimum_gap = params.minutes * 60 * _MICROSECONDS_PER_SECOND
             for other in related:
-                if entry.id != other.id and _gap(entry, other) < params.minutes * 60:
+                if entry.id != other.id and _gap_microseconds(entry, other) < minimum_gap:
                     yield (entry, other), {"minimum_minutes": params.minutes}
             continue
         else:

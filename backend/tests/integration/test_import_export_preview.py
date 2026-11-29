@@ -13,7 +13,7 @@ from tests.api_calls import new_project, sign_in
 def tabular_file(extension):
     rows = [["Название", "Число"], ["Группа", "15"]]
     if extension == "csv":
-        return "Название;Число\nГруппа;15\n".encode()
+        return "Название;Число\nГруппа;15\n".encode("utf-8-sig")
     if extension == "json":
         return json.dumps({"rows": [{"Название": "Группа"}, {"Число": 15}]}).encode()
     output = BytesIO()
@@ -21,18 +21,22 @@ def tabular_file(extension):
         workbook = Workbook()
         for row in rows:
             workbook.active.append(row)
+        other = workbook.create_sheet("Другой")
+        other.append(["Лишний столбец"])
+        workbook.active = other
         workbook.save(output)
     else:
         document = OpenDocumentSpreadsheet()
-        table = Table(name="Ресурсы")
-        document.spreadsheet.addElement(table)
-        for row in rows:
-            record = TableRow()
-            for value in row:
-                cell = TableCell(valuetype="string")
-                cell.addElement(P(text=value))
-                record.addElement(cell)
-            table.addElement(record)
+        for name, records in (("Ресурсы", rows), ("Другой", [["Лишний столбец"]])):
+            table = Table(name=name)
+            document.spreadsheet.addElement(table)
+            for row in records:
+                record = TableRow()
+                for value in row:
+                    cell = TableCell(valuetype="string")
+                    cell.addElement(P(text=value))
+                    record.addElement(cell)
+                table.addElement(record)
         document.save(output)
     return output.getvalue()
 

@@ -24,6 +24,14 @@ describe("validation", () => {
     expect(validateNewPassword("x".repeat(21))).not.toBeNull();
   });
 
+  it("counts Unicode code points in new passwords", () => {
+    expect(validateNewPassword("🔑".repeat(5))).not.toBeNull();
+    expect(validateNewPassword("🔑".repeat(6))).toBeNull();
+    expect(validateNewPassword("🔑".repeat(20))).toBeNull();
+    expect(validateNewPassword("🔑".repeat(21))).not.toBeNull();
+    expect(validateNewPassword("a\u0301".repeat(3))).toBeNull();
+  });
+
   it("only requires a password on login", () => {
     expect(validatePassword("")).toBe("Введите пароль");
     expect(validatePassword("1")).toBeNull();

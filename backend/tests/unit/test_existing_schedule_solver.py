@@ -11,6 +11,7 @@ from app.domain.scheduling.constraints import (
     ConstraintScopeKind,
     EveryWeekParameters,
     ExtraConstraintSnapshot,
+    RelatedWorkloadParameters,
 )
 from app.domain.scheduling.job import (
     EntryPinField,
@@ -18,11 +19,12 @@ from app.domain.scheduling.job import (
     JobType,
     ScheduleEntryPin,
 )
-from app.domain.scheduling.problem import OptimizationCriterionSnapshot
+from app.domain.scheduling.problem import OptimizationCriterionSnapshot, WorkloadTargetKind
 from app.domain.scheduling.resources import (
     RoomSnapshot,
     RoomType,
     StreamSnapshot,
+    SubgroupSnapshot,
     SubjectSnapshot,
     TeachingCapability,
 )
@@ -39,15 +41,18 @@ from app.domain.shared.week import Weekday
 from app.scheduling.reprocessing import ExistingScheduleSolver, _distance
 from tests.unit.test_feasible_solver import (
     GROUP,
+    LEFT,
     MONDAY,
     ROOM,
     SECOND_TEACHER,
+    SECOND_WORKLOAD,
     STREAM,
     TEACHER,
     WORKLOAD,
     RecordingControl,
     problem,
     settings,
+    solve,
     teacher,
     window,
     workload,
@@ -127,18 +132,64 @@ def test_min_changes_uses_quality_to_break_ties():
 
 def test_change_count_compares_all_five_fields_and_ignores_teacher_order():
     first, second = entry().teachers[0], TeacherAssignment("Другой преподаватель", SECOND_TEACHER)
-    original = replace(entry(), lesson_format=LessonFormat.ONSITE, teachers=(first, second))
+    original = replace(
+        entry(), lesson_format=LessonFormat.ONSITE,
+        room_id=ROOM, room_name="101", teachers=(first, second),
+    )
 
     for changed in (
         replace(original, week="EVEN"),
         replace(original, weekday=Weekday.TUESDAY),
         replace(original, start_time=time(9), end_time=time(10)),
-        replace(original, lesson_format=LessonFormat.REMOTE),
-        replace(original, room_id=ROOM, room_name="101"),
+        replace(original, lesson_format=None),
+        replace(original, room_id=None, room_name="102"),
         replace(original, teachers=(first,)),
     ):
         assert _distance(original, changed) == 1
     assert _distance(original, replace(original, teachers=(second, first))) == 0
+
+
+def test_min_changes_does_not_penalize_completing_missing_assignments():
+    partial = replace(entry(9), lesson_format=None, teachers=())
+    completed = replace(
+        entry(9), lesson_format=LessonFormat.ONSITE, room_id=ROOM, room_name="101"
+    )
+    assert _distance(partial, completed) == 0
+    assert _distance(replace(partial, room_id=ROOM), partial) == 1
+
+    original = replace(entry(9), lesson_format=LessonFormat.ONSITE, teachers=())
+    room = RoomSnapshot(ROOM, "101", 30, RoomType.LECTURE, (window(),))
+    data = problem(rooms=(room,))
+    result = ExistingScheduleSolver().solve(
+        ExistingScheduleInput(schedule=schedule(original)),
+        JobType.REOPTIMIZE_MIN_CHANGES, data, RecordingControl(),
+    )
+
+    assert result.status is SolverStatus.SOLVED
+    (assigned,) = result.variants[0].entries
+    assert assigned == replace(original, room_id=ROOM, room_name="101", teachers=entry().teachers)
+
+
+def test_incomplete_subgroup_is_diagnosed_only_when_used_as_a_target():
+    data = problem(
+        workloads=(workload(target=LEFT, kind=WorkloadTargetKind.SUBGROUP),),
+        subgroups=(SubgroupSnapshot(LEFT, GROUP, "1", 10),),
+    )
+    original = schedule(entry(9))
+
+    assert [conflict.code for conflict in validate_schedule(original, data)] == [
+        "INCOMPLETE_SUBGROUP_SPLIT"
+    ]
+    generation = solve(data)
+    assert generation.status is SolverStatus.INFEASIBLE
+    assert generation.diagnostics[0].workload_ids == (WORKLOAD,)
+    for mode in (JobType.REOPTIMIZE_FULL, JobType.REOPTIMIZE_MIN_CHANGES, JobType.AUTO_REPAIR):
+        result = ExistingScheduleSolver().solve(
+            ExistingScheduleInput(schedule=original), mode, data, RecordingControl(),
+        )
+        assert result.status is SolverStatus.INFEASIBLE
+        assert result.diagnostics == generation.diagnostics
+    assert solve(replace(data, workloads=(workload(),))).status is SolverStatus.SOLVED
 
 
 @pytest.mark.parametrize(
@@ -325,6 +376,26 @@ def test_import_checks_known_workload_occurrences_and_every_week():
             schedule(entry(9)), data, partial_assignment=True
         )
     }
+
+
+def test_import_checks_adjacency_for_known_entries_when_all_related_entries_are_known():
+    source = entry(9)
+    related = replace(entry(11), workload_id=SECOND_WORKLOAD)
+    unknown = replace(entry(13), workload_id=None, subject_name=None)
+    data = replace(
+        problem(workloads=(workload(occurrences=2), workload(SECOND_WORKLOAD))),
+        constraints=(ExtraConstraintSnapshot(
+            uuid4(), ConstraintKind.CONSECUTIVE,
+            ConstraintScope(ConstraintScopeKind.WORKLOAD, WORKLOAD),
+            RelatedWorkloadParameters(SECOND_WORKLOAD),
+        ),),
+    )
+
+    conflicts = validate_schedule(schedule(source, related, unknown), data)
+    assert [item.entry_ids for item in conflicts if item.code == "CONSECUTIVE"] == [(source.id,)]
+    assert not any(
+        item.code == "CONSECUTIVE" for item in validate_schedule(schedule(source, unknown), data)
+    )
 
 
 def test_import_checks_capabilities_without_workload():

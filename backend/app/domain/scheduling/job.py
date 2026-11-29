@@ -39,8 +39,10 @@ class ResultOptions:
 
     def __post_init__(self) -> None:
         if self.mode is ResultMode.TOP_N:
-            if self.top_n is None or self.top_n <= 0:
-                raise InvalidValue("Для TOP_N нужно положительное число вариантов", field="top_n")
+            if type(self.top_n) is not int or self.top_n <= 0:
+                raise InvalidValue(
+                    "Для TOP_N нужно целое положительное число вариантов", field="top_n"
+                )
             if self.top_n > MAX_TOP_N:
                 raise InvalidValue(
                     f"Число вариантов не должно превышать {MAX_TOP_N}", field="top_n"

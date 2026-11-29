@@ -3,8 +3,18 @@ from collections.abc import Iterator
 from dataclasses import replace
 from uuid import UUID
 
-from app.domain.scheduling.job import EntryPinField, ExistingScheduleInput, JobProgress, JobType
-from app.domain.scheduling.problem import ScheduleProblem
+from app.domain.scheduling.job import (
+    EntryPinField,
+    ExistingScheduleInput,
+    JobProgress,
+    JobType,
+    ResultOptions,
+)
+from app.domain.scheduling.problem import (
+    INCOMPLETE_SUBGROUP_MESSAGE,
+    ScheduleProblem,
+    WorkloadTargetKind,
+)
 from app.domain.scheduling.schedule import LessonFormat, Schedule, ScheduleEntry, ScheduleSource
 from app.domain.scheduling.solver import (
     ScheduleVariant,
@@ -24,6 +34,7 @@ from app.scheduling.candidates import (
     prepare_requirements,
 )
 from app.scheduling.optimization import PlacementScorer
+from app.scheduling.solver import FeasibleScheduleSolver
 
 
 def _label(value: str | None) -> str:
@@ -33,7 +44,8 @@ def _label(value: str | None) -> str:
 def _resource_equal(left_id, left_name, right_id, right_name) -> bool:
     if left_id is not None and right_id is not None:
         return left_id == right_id
-    return _label(left_name) == _label(right_name)
+    left_label = _label(left_name)
+    return bool(left_label) and left_label == _label(right_name)
 
 
 def _teachers_equal(original: ScheduleEntry, candidate: ScheduleEntry) -> bool:
@@ -63,18 +75,18 @@ def _same_time(original: ScheduleEntry, candidate: ScheduleEntry) -> bool:
     return (original.start_time, original.end_time) == (candidate.start_time, candidate.end_time)
 
 
-def _distance(original: ScheduleEntry, candidate: ScheduleEntry) -> int:
-    return sum(
-        (
-            not _same_day(original, candidate),
-            not _same_time(original, candidate),
-            original.lesson_format != candidate.lesson_format,
-            not _resource_equal(
-                original.room_id, original.room_name, candidate.room_id, candidate.room_name
-            ),
-            not _teachers_equal(original, candidate),
-        )
+def _changed_fields(original: ScheduleEntry, candidate: ScheduleEntry) -> Iterator[bool]:
+    yield not _same_day(original, candidate)
+    yield not _same_time(original, candidate)
+    yield original.lesson_format is not None and original.lesson_format != candidate.lesson_format
+    yield bool(original.room_id or _label(original.room_name)) and not _resource_equal(
+        original.room_id, original.room_name, candidate.room_id, candidate.room_name
     )
+    yield bool(original.teachers) and not _teachers_equal(original, candidate)
+
+
+def _distance(original: ScheduleEntry, candidate: ScheduleEntry) -> int:
+    return sum(_changed_fields(original, candidate))
 
 
 def _requirements_by_format(
@@ -94,18 +106,7 @@ def _requirements_by_format(
 
 
 def _fixed_placement(original: ScheduleEntry, candidate: ScheduleEntry) -> bool:
-    return (
-        _same_day(original, candidate)
-        and _same_time(original, candidate)
-        and (original.lesson_format is None or original.lesson_format == candidate.lesson_format)
-        and (
-            not (original.room_id or original.room_name)
-            or _resource_equal(
-                original.room_id, original.room_name, candidate.room_id, candidate.room_name
-            )
-        )
-        and (not original.teachers or _teachers_equal(original, candidate))
-    )
+    return not any(_changed_fields(original, candidate))
 
 
 def _options(
@@ -116,7 +117,6 @@ def _options(
     problem: ScheduleProblem,
     fixed: bool,
     pinned_fields: tuple[EntryPinField, ...],
-    preserve: bool,
     control: SolverControl,
 ) -> list[tuple[int, Placement, ScheduleEntry]]:
     result = []
@@ -133,7 +133,7 @@ def _options(
                 continue
             if EntryPinField.TIME in pinned_fields and not _same_time(original, entry):
                 continue
-            result.append((_distance(original, entry) if preserve else 0, placement, entry))
+            result.append((0 if fixed else _distance(original, entry), placement, entry))
     return sorted(result, key=lambda item: item[0])
 
 
@@ -152,21 +152,25 @@ class ExistingScheduleSolver:
         control: SolverControl,
     ) -> SolverResult:
         try:
-            return self._solve(source, job_type, problem, control)
+            check_cancelled(control)
+            if job_type is JobType.REOPTIMIZE_FULL:
+                if not problem.workloads:
+                    return _infeasible("Для полной оптимизации нет учебной нагрузки")
+                return FeasibleScheduleSolver().solve(problem, ResultOptions(), control)
+            return self._solve(source, problem, control)
         except SearchCancelled:
             return SolverResult(SolverStatus.CANCELLED)
 
     def _solve(
         self,
         source: ExistingScheduleInput,
-        job_type: JobType,
         problem: ScheduleProblem,
         control: SolverControl,
     ) -> SolverResult:
-        check_cancelled(control)
         requirements = _requirements_by_format(problem, control)
         by_workload = {item.workload.id: item for item in requirements.values()}
         workloads = {item.id: item for item in problem.workloads}
+        incomplete_subgroups = problem.incomplete_subgroup_ids()
         linked = []
         for entry in source.schedule.entries:
             check_cancelled(control)
@@ -175,6 +179,11 @@ class ExistingScheduleSolver:
                 return _infeasible(
                     "Для занятия не найдена однозначная учебная нагрузка с данными для расчёта"
                 )
+            if (
+                workload.target.kind is WorkloadTargetKind.SUBGROUP
+                and workload.target.resource_id in incomplete_subgroups
+            ):
+                return _infeasible(INCOMPLETE_SUBGROUP_MESSAGE, (workload.id,))
             linked.append(workload.id)
         counts = Counter(linked)
         mismatched = tuple(
@@ -184,7 +193,6 @@ class ExistingScheduleSolver:
         )
         if mismatched:
             return _infeasible("Количество занятий не соответствует учебной нагрузке", mismatched)
-        preserve = job_type is not JobType.REOPTIMIZE_FULL
         fixed = set(source.fixed_entry_ids)
         pins = {pin.entry_id: pin.fields for pin in source.pins}
         pinned_workloads = []
@@ -201,7 +209,6 @@ class ExistingScheduleSolver:
                 problem,
                 is_fixed,
                 pinned_fields,
-                preserve,
                 control,
             )
             if not options:

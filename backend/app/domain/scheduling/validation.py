@@ -3,7 +3,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from uuid import UUID
 
-from app.domain.projects.settings import DurationModeKind, ProjectSettings, TimeModeKind
+from app.domain.projects.settings import DurationModeKind, ProjectSettings
 from app.domain.scheduling.constraint_validation import (
     applies_to_workload,
     constraint_conflicts,
@@ -11,12 +11,18 @@ from app.domain.scheduling.constraint_validation import (
     seconds,
 )
 from app.domain.scheduling.constraints import (
+    ConstraintKind,
     ConstraintScope,
     ConstraintScopeKind,
     MinimumGapParameters,
     RelatedWorkloadParameters,
 )
-from app.domain.scheduling.problem import ScheduleProblem, WorkloadSnapshot, WorkloadTargetKind
+from app.domain.scheduling.problem import (
+    INCOMPLETE_SUBGROUP_MESSAGE,
+    ScheduleProblem,
+    WorkloadSnapshot,
+    WorkloadTargetKind,
+)
 from app.domain.scheduling.resources import (
     GroupSnapshot,
     RoomSnapshot,
@@ -198,12 +204,7 @@ def _time_conflicts(placement: _Placement, settings: ProjectSettings) -> Iterato
     days = settings.cycle.odd_week_days if entry.week == "ODD" else settings.cycle.even_week_days
     if entry.weekday not in days:
         yield _conflict("NON_STUDY_DAY", "Занятие назначено на неучебный день", entry)
-    step = (
-        60
-        if settings.time_mode.kind is TimeModeKind.HOUR_START
-        else settings.time_mode.step_minutes
-    )
-    if step is not None and seconds(entry.start_time) % (step * 60):
+    if seconds(entry.start_time) % (settings.time_mode.grid_step_minutes * 60):
         yield _conflict("START_TIME_STEP", "Начало занятия не соответствует шагу проекта", entry)
     if settings.duration_mode.kind is DurationModeKind.UNIFORM:
         duration = settings.duration_mode.duration_minutes
@@ -459,13 +460,14 @@ def _extra_conflicts(
             else []
         )
         available = complete
-        if not partial_assignment and scope.kind is ConstraintScopeKind.WORKLOAD:
-            available = available or (
-                workload_complete(scope.resource_id)
-                and (
-                    not isinstance(params, (RelatedWorkloadParameters, MinimumGapParameters))
-                    or workload_complete(params.workload_id)
-                )
+        if not available and not partial_assignment and scope.kind is ConstraintScopeKind.WORKLOAD:
+            source_complete = workload_complete(scope.resource_id)
+            related_complete = (
+                not isinstance(params, (RelatedWorkloadParameters, MinimumGapParameters))
+                or workload_complete(params.workload_id)
+            )
+            available = (
+                related_complete and (source_complete or constraint.kind is ConstraintKind.CONSECUTIVE)
             )
         yield from constraint_conflicts(constraint, selected, related, available)
 
@@ -485,6 +487,7 @@ def validate_schedule(
     room_names = _identities((room.id, room.name) for room in problem.rooms)
     groups = {group.id: group for group in problem.groups}
     subgroups = {subgroup.id: subgroup for subgroup in problem.subgroups}
+    incomplete_subgroups = problem.incomplete_subgroup_ids()
     by_workload: dict[UUID, list[ScheduleEntry]] = defaultdict(list)
     conflicts: list[ScheduleConflict] = []
     for placement in placements:
@@ -498,6 +501,15 @@ def validate_schedule(
                     "Учебная нагрузка занятия отсутствует в проекте",
                     entry,
                     workload_id=str(entry.workload_id),
+                )
+            )
+        if placement.subgroup in incomplete_subgroups:
+            conflicts.append(
+                _conflict(
+                    "INCOMPLETE_SUBGROUP_SPLIT",
+                    INCOMPLETE_SUBGROUP_MESSAGE,
+                    entry,
+                    group_id=str(subgroups[placement.subgroup].group_id),
                 )
             )
         conflicts.extend(_time_conflicts(placement, problem.settings))

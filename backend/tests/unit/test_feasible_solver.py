@@ -197,10 +197,10 @@ def test_same_hour_is_independent_between_odd_and_even_weeks() -> None:
 
 
 def test_even_week_and_individual_duration_follow_project_time_model() -> None:
-    availability = (window(time(9, 30), time(10, 45), "EVEN"),)
+    availability = (window(time(9, 30), time(11, 25), "EVEN"),)
     project_settings = ProjectSettings(
         StudyCycle((), (MONDAY,)),
-        TimeMode.step(30),
+        TimeMode.step(35),
         DurationMode.individual(),
     )
     source = problem(
@@ -213,7 +213,7 @@ def test_even_week_and_individual_duration_follow_project_time_model() -> None:
     entry = result.variants[0].entries[0]
 
     assert entry.week == "EVEN"
-    assert (entry.start_time, entry.end_time) == (time(9, 30), time(10, 45))
+    assert (entry.start_time, entry.end_time) == (time(9, 55), time(11, 10))
 
 
 def test_onsite_room_is_selected_by_type_capacity_and_availability() -> None:
@@ -352,7 +352,10 @@ def test_parent_availability_also_limits_subgroup_placements() -> None:
         workloads=(workload(target=LEFT, kind=WorkloadTargetKind.SUBGROUP),),
         teachers=(teacher(availability=(window(time(9), time(11)),)),),
         groups=(GroupSnapshot(GROUP, "П-101", 20, (window(time(10), time(11)),)),),
-        subgroups=(SubgroupSnapshot(LEFT, GROUP, "1", 10),),
+        subgroups=(
+            SubgroupSnapshot(LEFT, GROUP, "1", 10),
+            SubgroupSnapshot(RIGHT, GROUP, "2", 10),
+        ),
     )
 
     result = solve(source)
@@ -384,7 +387,10 @@ def test_group_lesson_cannot_overlap_its_subgroup_lesson() -> None:
             workload(SECOND_WORKLOAD, LEFT, WorkloadTargetKind.SUBGROUP),
         ),
         teachers=(teacher(), teacher(SECOND_TEACHER)),
-        subgroups=(SubgroupSnapshot(LEFT, GROUP, "1", 10),),
+        subgroups=(
+            SubgroupSnapshot(LEFT, GROUP, "1", 10),
+            SubgroupSnapshot(RIGHT, GROUP, "2", 10),
+        ),
     )
 
     assert solve(source).status is SolverStatus.INFEASIBLE

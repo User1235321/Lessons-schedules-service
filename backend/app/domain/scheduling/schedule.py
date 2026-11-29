@@ -51,18 +51,23 @@ class ScheduleEntry:
     room_name: str | None = None
     teachers: tuple[TeacherAssignment, ...] = ()
 
+    room_assignment_known: bool = False
+    teacher_assignments_known: bool = False
+
     def __post_init__(self) -> None:
         if self.end_time <= self.start_time:
             raise InvalidValue("Окончание должно быть позже начала", field="end_time")
-        if self.lesson_format is LessonFormat.REMOTE and (
-            self.room_id is not None or self.room_name is not None
-        ):
-            raise InvalidValue("Для дистанционного занятия аудитория не задаётся", field="room_id")
         teacher_ids = [
             teacher.teacher_id for teacher in self.teachers if teacher.teacher_id is not None
         ]
         if len(teacher_ids) != len(set(teacher_ids)):
             raise InvalidValue("Преподаватель назначен на занятие повторно", field="teachers")
+
+    def check_room_assignment(self) -> None:
+        if self.lesson_format is LessonFormat.REMOTE and (
+            self.room_id is not None or self.room_name is not None
+        ):
+            raise InvalidValue("Для дистанционного занятия аудитория не задаётся", field="room_id")
 
 
 def teacher_label(value: str) -> str:
@@ -124,6 +129,8 @@ class Schedule:
 
     def __post_init__(self) -> None:
         if self.source is ScheduleSource.GENERATED:
+            for entry in self.entries:
+                entry.check_room_assignment()
             if self.job_id is None:
                 raise InvalidValue("Сгенерированному расписанию нужно задание", field="job_id")
             if self.result_index is None or self.result_index < 1:

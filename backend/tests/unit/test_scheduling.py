@@ -125,7 +125,7 @@ def test_remote_edit_removes_room_but_preserves_imported_labels() -> None:
     entry = imported_schedule().entries[0]
 
     with pytest.raises(InvalidValue):
-        replace(entry, lesson_format=LessonFormat.REMOTE)
+        replace(entry, lesson_format=LessonFormat.REMOTE).check_room_assignment()
 
     remote = replace(entry, lesson_format=LessonFormat.REMOTE, room_name=None)
     assert remote.subject_name == entry.subject_name

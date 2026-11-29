@@ -861,3 +861,158 @@ def test_archive_object_checksum_failure_preserves_original(api, objects):
     result = upload(api, owner, target, "PROJECT", "архив.json", corrupt).json()
     assert result["imported_count"] == 0 and result["errors"][0]["field"] == "file"
     assert api.get("/files/" + result["file"]["id"], headers=owner).content == corrupt
+
+
+@pytest.mark.parametrize("extension", ["json", "csv", "xlsx", "ods"])
+def test_import_preserves_unknown_and_explicitly_empty_assignments(api, objects, extension):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    row = {
+        "week": "ODD",
+        "weekday": "MONDAY",
+        "start_time": "09:00",
+        "end_time": "10:40",
+        "lesson_type": "LECTURE",
+        "lesson_format": "ONSITE",
+    }
+    rows = [row, dict(row, weekday="TUESDAY", room_name=None, teachers=[])]
+    first = upload(
+        api, owner, project, "SCHEDULE", "schedule.json", json.dumps(rows).encode()
+    ).json()
+    sid = first["schedule_ids"][0]
+
+    def check_validation(result):
+        assert result["status"] == "invalid"
+        assert sorted(c["code"] for c in result["conflicts"]) == ["ROOM_REQUIRED", "TEACHER_COUNT"]
+        assert len({c["entry_ids"][0] for c in result["conflicts"]}) == 1
+
+    check_validation(first["validation"])
+    check_validation(api.post(f"/schedules/{sid}/validate", headers=owner).json())
+    _, content = export(
+        api, owner, project, scope="SCHEDULE", file_format=extension, schedule_id=sid
+    )
+    copied = upload(api, owner, project, "SCHEDULE", f"copy.{extension}", content).json()
+    check_validation(copied["validation"])
+    _, archive = export(api, owner, project, scope="PROJECT", file_format="json")
+    restored = upload(api, owner, new_project(api, owner), "PROJECT", "copy.json", archive).json()
+    assert not restored["errors"]
+    for restored_id in restored["schedule_ids"]:
+        check_validation(api.post(f"/schedules/{restored_id}/validate", headers=owner).json())
+
+
+def test_archive_distinguishes_lost_result_from_infeasible_job(api, container, objects):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    now = container.clock.now()
+    job = Job(
+        id=uuid4(),
+        project_id=UUID(project),
+        job_type=JobType.GENERATE,
+        status=JobStatus.COMPLETED,
+        result_options=ResultOptions(),
+        created_at=now,
+        started_at=now,
+        finished_at=now,
+        diagnostics=(SolverDiagnostic("Нет решения"),),
+    )
+    with container.uow() as uow:
+        uow.jobs.add(job)
+        uow.commit()
+    _, content = export(api, owner, project, scope="PROJECT", file_format="json")
+    target = new_project(api, owner)
+    assert not upload(api, owner, target, "PROJECT", "valid.json", content).json()["errors"]
+    doc = archive_document(content)
+    doc["jobs"][0]["job"]["diagnostics"] = []
+    bad = upload(
+        api, owner, new_project(api, owner), "PROJECT", "bad.json", json.dumps(doc).encode()
+    )
+    assert bad.json()["errors"][0]["field"] == "jobs"
+    with container.uow() as uow:
+        uow.jobs.save(replace(job, diagnostics=()))
+        uow.commit()
+    response = api.post(
+        f"/projects/{project}/exports",
+        headers=owner,
+        json={"scope": "PROJECT", "file_format": "json"},
+    )
+    assert response.status_code == 409
+
+
+def test_remote_lesson_with_room_survives_import_and_can_be_corrected(api, objects):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    row = {
+        "week": "ODD",
+        "weekday": "MONDAY",
+        "start_time": "09:00",
+        "end_time": "10:40",
+        "lesson_format": "REMOTE",
+        "room_name": "101",
+    }
+    imported = upload(
+        api, owner, project, "SCHEDULE", "remote.json", json.dumps([row]).encode()
+    ).json()
+    assert not imported["errors"]
+    assert [c["code"] for c in imported["validation"]["conflicts"]] == ["REMOTE_ROOM"]
+    path = "/schedules/" + imported["schedule_ids"][0]
+    assert api.post(path + "/validate", headers=owner).json() == imported["validation"]
+    entry = api.get(path, headers=owner).json()["entries"][0]
+    correction = api.patch(
+        path + "/entries/" + entry["id"], json={"room_name": None}, headers=owner
+    )
+    assert correction.status_code == 200 and correction.json()["conflicts"] == []
+
+
+def test_export_uses_one_snapshot_when_worker_finishes_between_reads(
+    scheduling_context, objects, monkeypatch
+):
+    from app.api.schemas.project_archive import encode_project
+    from app.domain.scheduling.schedule import Schedule
+    from app.domain.shared.errors import Conflict
+    from app.infrastructure.persistence.repositories.schedules import SqlScheduleRepository
+
+    container, owner, project = scheduling_context
+    monkeypatch.setattr(container, "object_storage", lambda: objects)
+    now = container.clock.now()
+    job = Job(
+        id=uuid4(),
+        project_id=project.id,
+        job_type=JobType.GENERATE,
+        status=JobStatus.RUNNING,
+        result_options=ResultOptions(),
+        created_at=now,
+        started_at=now,
+    )
+    with container.uow() as uow:
+        uow.jobs.add(job)
+        uow.commit()
+
+    read_schedules = SqlScheduleRepository.list_in_project
+
+    def finish_after_read(repo, project_id):
+        schedules = read_schedules(repo, project_id)
+        with container.uow() as worker:
+            worker.schedules.add(
+                Schedule(
+                    id=uuid4(),
+                    project_id=project.id,
+                    job_id=job.id,
+                    source=ScheduleSource.GENERATED,
+                    created_at=now,
+                    result_index=1,
+                    entries=(),
+                    criterion_scores=(),
+                )
+            )
+            worker.jobs.save(job.finish(JobStatus.COMPLETED, now))
+            worker.commit()
+        return schedules
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SqlScheduleRepository, "list_in_project", finish_after_read)
+        with pytest.raises(Conflict, match="активные расчёты"):
+            container.export_project().execute(owner.id, project.id, encode_project)
+    result = container.export_project().execute(owner.id, project.id, encode_project)
+    document = archive_document(objects[result.object_key])
+    assert document["jobs"][0]["job"]["status"] == "COMPLETED"
+    assert document["schedules"][0]["job_id"] == str(job.id)

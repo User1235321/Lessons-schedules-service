@@ -5,19 +5,18 @@ import {
 import { Link as RouterLink, useNavigate, useParams } from "react-router";
 
 import { paths } from "../../../app/paths.js";
-import { useAuth } from "../../auth/AuthProvider.jsx";
-import { readScheduleHistory } from "../scheduleHistory.js";
+import ErrorState from "../../../components/ErrorState.jsx";
+import LoadingState from "../../../components/LoadingState.jsx";
+import { scheduleLabel, useProjectSchedules } from "../../import-export/useProjectSchedules.js";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const addedDate = new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" });
 
 export default function SchedulesPage() {
   const { projectId } = useParams();
-  const { user } = useAuth();
   const navigate = useNavigate();
   const [value, setValue] = useState("");
   const [invalid, setInvalid] = useState(false);
-  const [history] = useState(() => readScheduleHistory(user.id, projectId));
+  const { schedules, error, retry } = useProjectSchedules(projectId);
 
   function openSchedule(event) {
     event.preventDefault();
@@ -44,23 +43,23 @@ export default function SchedulesPage() {
         <Button type="submit" variant="outlined">Открыть по ID</Button>
       </Stack>
       <Box>
-        <Typography component="h3" variant="h6">Расписания в этом браузере</Typography>
-        {history.length === 0 ? (
+        <Typography component="h3" variant="h6">Сохранённые расписания проекта</Typography>
+        {error ? <ErrorState message={error.message} onRetry={retry} />
+        : schedules === null ? <LoadingState label="Загрузка расписаний" />
+        : schedules.length === 0 ? (
           <Typography color="text.secondary">
-            Здесь появятся результаты расчётов и расписания, которые вы открыли в этом проекте.
+            В проекте пока нет расписаний.
           </Typography>
         ) : (
           <List disablePadding>
-            {history.map((record) => (
+            {schedules.map((record) => (
               <ListItem key={record.id} divider disableGutters>
                 <ListItemText
                   primary={
                     <Link component={RouterLink} to={paths.schedule(projectId, record.id)}>
-                      {record.source === "IMPORTED" ? "Загруженное расписание" : `Вариант ${record.index}`}
-                      {" · "}{record.id}
+                      {scheduleLabel(record)}
                     </Link>
                   }
-                  secondary={`Добавлено ${addedDate.format(record.addedAt)}`}
                   sx={{ overflowWrap: "anywhere" }}
                 />
               </ListItem>

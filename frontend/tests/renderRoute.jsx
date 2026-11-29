@@ -148,6 +148,12 @@ export function stubBackend({
       job.status = "QUEUED";
       return json(202, { job_id: "job-1", status: "QUEUED" });
     }
+    const projectSchedules = url.match(/^\/api\/projects\/([^/]+)\/schedules$/);
+    if (projectSchedules && method === "GET") {
+      return json(200, schedules.map((item) => ({
+        project_id: "42", source: "GENERATED", job_id: "job-1", entries: [], ...item
+      })).filter((item) => item.project_id === projectSchedules[1]));
+    }
     const scheduleUrl = url.match(/^\/api\/schedules\/([^/]+)$/);
     if (scheduleUrl && method === "GET") {
       const schedule = schedules.find((item) => item.id === decodeURIComponent(scheduleUrl[1]));

@@ -81,11 +81,11 @@ export default function ScheduleImportForm({ projectId, onImported, initialMode 
         const mapping = customMapping ? createScheduleMapping(columns) : {};
         response = await importSchedule(projectId, file, mapping);
       }
-      rememberSchedules(user.id, projectId, response.schedule_ids.map((id) => ({
+      if (mode === "SCHEDULE") rememberSchedules(user.id, projectId, response.schedule_ids.map((id) => ({
         id, project_id: projectId.toLowerCase(), source: "IMPORTED", result_index: null
       })));
       setResult(response);
-      onImported?.(response);
+      onImported?.(response, mode);
     });
   }
 

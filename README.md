@@ -18,7 +18,7 @@
 
 #### Расчёт расписаний
 
-После применения миграций из каталога `backend` запустите диспетчер и Worker в отдельных терминалах.
+При локальном запуске вне Compose после применения миграций из каталога `backend` запустите диспетчер и Worker в отдельных терминалах.
 
 ```bash
 python -m app.bootstrap.delivery
@@ -27,7 +27,7 @@ python -m app.bootstrap.worker
 
 Диспетчер также очищает MinIO после `DELETE /projects/{project_id}`. API возвращает
 `204` после того, как PostgreSQL удалит проект и сохранит ключи его файлов в очереди.
-Запускайте `python -m app.bootstrap.delivery` рядом с API, чтобы диспетчер повторял
+При локальном запуске запускайте `python -m app.bootstrap.delivery` рядом с API, чтобы диспетчер повторял
 неудачные удаления и продолжал обработку очереди после перезапуска.
 
 `POST /projects/{project_id}/generation-jobs` сохраняет входные данные проекта вместе с заданием и записью для Kafka. Worker рассчитывает варианты по этому снимку. Лимиты на проект составляют 52 646 студентов, 3 122 преподавателя и 15 000 аудиторий.
@@ -126,12 +126,17 @@ flowchart TB
     KAFKA["Kafka"]
     MINIO[("MinIO")]
     WORKER["Scheduler Worker"]
+    RELAY["Outbox Relay"]
+    PROXY["Nginx"]
 
-    UI -->|"REST / JSON"| API
+    UI -->|"REST / JSON"| PROXY
+    PROXY --> API
     API --> DB
     API --> REDIS
-    API --> KAFKA
     API --> MINIO
+    RELAY --> DB
+    RELAY --> KAFKA
+    RELAY --> MINIO
     KAFKA --> WORKER
     WORKER --> DB
     WORKER --> REDIS
@@ -165,8 +170,8 @@ PostgreSQL является постоянным хранилищем данны
 │   ├── tests/
 │   └── package.json
 ├── docs/
-│   ├── FS.md
-│   └── HLD.md
+│   ├── FS.pdf
+│   └── HLD.pdf
 ├── test-data/
 │   └── minimal-project.json
 ├── .github/
@@ -179,27 +184,39 @@ PostgreSQL является постоянным хранилищем данны
 └── README.md
 ```
 
-## Локальный запуск инфраструктуры
+## Запуск приложения через Docker Compose
 
-Создать локальный файл окружения:
+Требуется Docker с Compose версии 2.24.0 или новее. Из корня репозитория:
+
+```bash
+docker compose up --build -d
+```
+
+Приложение доступно по адресу <http://localhost:5173>, API — по `/api`, проверка готовности — по `/api/health`.
+Compose запускает PostgreSQL, Redis, Kafka и MinIO, применяет миграции Alembic и создаёт топик `schedule.jobs` перед запуском Backend, Worker и Relay. Frontend раздаётся Nginx после сборки React.
+
+Для демонстрации используются значения из `.env.example`; файл `.env` необязателен. Чтобы переопределить настройки, скопируйте `.env.example` в `.env` и измените нужные значения. `DATABASE_URL`, `REDIS_URL`, `KAFKA_BOOTSTRAP_SERVERS` и `MINIO_ENDPOINT` в этом файле предназначены для запуска вне Docker; внутри Compose используются адреса сервисов. Для нестандартных учётных данных PostgreSQL можно задать `COMPOSE_DATABASE_URL` с URL-кодированным паролем. При изменении публичного адреса Frontend задайте соответствующий `PASSWORD_RESET_BASE_URL`.
+
+Настройки по умолчанию предназначены только для локальной разработки. Для production задайте `APP_ENV=production`, собственные секреты и HTTPS-origin, сохраните `REFRESH_COOKIE_SECURE=true` и обеспечьте HTTPS на внешнем прокси. Порты инфраструктуры доступны только с локальной машины. По умолчанию порт Frontend также привязан к loopback; изменить его привязку можно через `FRONTEND_BIND_ADDRESS`.
+
+Проверка состояния и остановка:
+
+```bash
+docker compose ps -a
+docker compose logs -f backend relay scheduler-worker
+docker compose down
+```
+
+Контейнеры `migrations` и `kafka-init` должны завершиться с кодом 0. `docker compose down` сохраняет именованные тома. Worker ожидает завершения текущего задания при остановке; Compose даёт ему до 5 минут, после чего принудительно завершает процесс, если он ещё работает.
+
+### Разработка с локальными Backend и Frontend
+
+Остановите полный Compose-стек, если он запущен. Для локальной разработки создайте `.env` и запустите только инфраструктуру:
 
 ```bash
 cp .env.example .env
+docker compose up -d postgres redis kafka minio kafka-init
 ```
-
-Запустить инфраструктуру:
-
-```bash
-docker compose up -d
-```
-
-Проверить состояние:
-
-```bash
-docker compose ps
-```
-
-На стартовом этапе Docker Compose поднимает PostgreSQL, Redis, Kafka и MinIO. Backend, Scheduler Worker и Frontend запускаются локально до появления их Dockerfile.
 
 ## Backend
 
@@ -425,7 +442,7 @@ main → dev после hotfix
 
 ## CI
 
-Для каждого Pull Request и push в `main` или `dev` запускаются независимые проверки Backend и Frontend.
+Для каждого Pull Request и push в `main` или `dev` запускаются независимые проверки Backend, Frontend и развёртывания через Docker Compose.
 
 Backend:
 
@@ -445,12 +462,14 @@ test
 build
 ```
 
+Deployment: чистый запуск Compose, сквозной расчёт через HTTP API и проверка завершения процессов.
+
 Workflow-файлы находятся в `.github/workflows`.
 
 ## Документация
 
-- `docs/FS.md` — функциональная спецификация;
-- `docs/HLD.md` — High-Level Design.
+- `docs/FS.pdf` — функциональная спецификация;
+- `docs/HLD.pdf` — High-Level Design.
 
 ### Повторная обработка расписания
 

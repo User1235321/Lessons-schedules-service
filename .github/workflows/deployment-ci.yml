@@ -1,0 +1,58 @@
+name: Deployment CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - dev
+
+jobs:
+  deployment-ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Start clean Compose deployment
+        run: docker compose up --build -d
+
+      - name: Verify deployment and generation chain
+        run: |
+          for service in migrations kafka-init; do
+            container="$(docker compose ps -a -q "$service")"
+            test -n "$container"
+            test "$(docker inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$container")" = "exited:0"
+          done
+          python .github/scripts/deployment-smoke.py
+
+      - name: Verify graceful shutdown
+        run: |
+          docker compose stop
+          backend="$(docker compose ps -a -q backend)"
+          test -n "$backend"
+          case "$(docker inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$backend")" in
+            exited:0|exited:143) ;;
+            *) exit 1 ;;
+          esac
+          docker compose logs --no-color backend | grep -F 'Application shutdown complete.'
+          for service in relay scheduler-worker; do
+            container="$(docker compose ps -a -q "$service")"
+            test -n "$container"
+            test "$(docker inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$container")" = "exited:0"
+          done
+
+      - name: Show container logs
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color
+
+      - name: Remove CI deployment
+        if: always()
+        run: docker compose down -v --remove-orphans

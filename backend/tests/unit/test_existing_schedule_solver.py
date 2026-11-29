@@ -23,6 +23,7 @@ from app.domain.scheduling.resources import (
     RoomSnapshot,
     RoomType,
     StreamSnapshot,
+    SubgroupSnapshot,
     SubjectSnapshot,
     TeachingCapability,
 )
@@ -39,6 +40,7 @@ from app.domain.shared.week import Weekday
 from app.scheduling.reprocessing import ExistingScheduleSolver, _distance
 from tests.unit.test_feasible_solver import (
     GROUP,
+    LEFT,
     MONDAY,
     ROOM,
     SECOND_TEACHER,
@@ -287,6 +289,24 @@ def test_import_without_workload_data_does_not_produce_invalid_generated_schedul
     assert result.status is SolverStatus.INFEASIBLE
     assert result.diagnostics
     assert not result.variants
+
+
+@pytest.mark.parametrize(
+    "job_type", [JobType.REOPTIMIZE_FULL, JobType.REOPTIMIZE_MIN_CHANGES, JobType.AUTO_REPAIR]
+)
+def test_reprocessing_rejects_incomplete_subgroup_split(job_type):
+    source = ExistingScheduleInput(schedule=schedule(entry(9)))
+    data = problem(subgroups=(SubgroupSnapshot(LEFT, GROUP, "1", 10),))
+    conflict = next(
+        item for item in validate_schedule(source.schedule, data)
+        if item.code == "INCOMPLETE_SUBGROUP_SPLIT"
+    )
+
+    result = ExistingScheduleSolver().solve(source, job_type, data, RecordingControl())
+
+    assert result.status is SolverStatus.INFEASIBLE
+    assert not result.variants
+    assert any(item.message == conflict.message for item in result.diagnostics)
 
 
 def test_full_reoptimization_uses_current_workload_instead_of_old_entries():

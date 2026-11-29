@@ -40,6 +40,30 @@ def storage(monkeypatch, container):
     return client
 
 
+def test_import_and_validation_report_incomplete_subgroup_split(api, storage):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    base = f"/projects/{project}"
+    group = created(api, base + "/groups", owner, {"name": "Группа", "student_count": 20})
+    created(api, base + "/subgroups", owner, {
+        "name": "1", "student_count": 10, "group_id": group["id"],
+    })
+    data = upload(api, owner, project, [lesson(9)]).json()
+    assert data["imported_count"] == 1
+    assert data["validation"]["status"] == "invalid"
+    (conflict,) = data["validation"]["conflicts"]
+    assert conflict["code"] == "INCOMPLETE_SUBGROUP_SPLIT"
+    assert conflict["details"] == {"group_id": group["id"]}
+    path = "/schedules/" + data["schedule_ids"][0]
+    assert len(api.get(path, headers=owner).json()["entries"]) == 1
+    assert api.post(path + "/validate", headers=owner).json() == data["validation"]
+
+    created(api, base + "/subgroups", owner, {
+        "name": "2", "student_count": 10, "group_id": group["id"],
+    })
+    assert api.post(path + "/validate", headers=owner).json()["status"] == "valid"
+
+
 def test_partial_import_returns_conflicts_and_preserves_original(api, container, storage):
     owner = sign_in(api)
     project = new_project(api, owner)

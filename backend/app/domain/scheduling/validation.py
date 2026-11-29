@@ -1,4 +1,4 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from uuid import UUID
@@ -470,6 +470,19 @@ def _extra_conflicts(
         yield from constraint_conflicts(constraint, selected, related, available)
 
 
+def incomplete_subgroup_conflicts(problem: ScheduleProblem) -> tuple[ScheduleConflict, ...]:
+    counts = Counter(subgroup.group_id for subgroup in problem.subgroups)
+    return tuple(
+        _conflict(
+            "INCOMPLETE_SUBGROUP_SPLIT",
+            f"В группе «{group.name}» должно быть минимум две подгруппы",
+            group_id=str(group.id),
+        )
+        for group in problem.groups
+        if counts[group.id] == 1
+    )
+
+
 def validate_schedule(
     schedule: Schedule, problem: ScheduleProblem, *, partial_assignment: bool = False
 ) -> list[ScheduleConflict]:
@@ -486,7 +499,7 @@ def validate_schedule(
     groups = {group.id: group for group in problem.groups}
     subgroups = {subgroup.id: subgroup for subgroup in problem.subgroups}
     by_workload: dict[UUID, list[ScheduleEntry]] = defaultdict(list)
-    conflicts: list[ScheduleConflict] = []
+    conflicts = list(incomplete_subgroup_conflicts(problem))
     for placement in placements:
         entry = placement.entry
         if placement.workload is not None:

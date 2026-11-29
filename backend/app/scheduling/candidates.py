@@ -1,4 +1,3 @@
-from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import time
@@ -25,6 +24,7 @@ from app.domain.scheduling.resources import (
 )
 from app.domain.scheduling.schedule import LessonFormat, ScheduleEntry, TeacherAssignment
 from app.domain.scheduling.solver import SolverControl, SolverDiagnostic
+from app.domain.scheduling.validation import incomplete_subgroup_conflicts
 from app.domain.shared.ids import ScheduleEntryId
 from app.domain.shared.week import Weekday
 
@@ -189,11 +189,8 @@ def _suitable_rooms(
 
 
 def incomplete_subgroup_diagnostics(problem: ScheduleProblem) -> tuple[SolverDiagnostic, ...]:
-    counts = Counter(subgroup.group_id for subgroup in problem.subgroups)
     return tuple(
-        SolverDiagnostic(f"В группе «{group.name}» должна быть минимум две подгруппы")
-        for group in problem.groups
-        if counts[group.id] == 1
+        SolverDiagnostic(conflict.message) for conflict in incomplete_subgroup_conflicts(problem)
     )
 
 

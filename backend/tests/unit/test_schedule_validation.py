@@ -116,6 +116,27 @@ def problem() -> ScheduleProblem:
     )
 
 
+@pytest.mark.parametrize("source", [ScheduleSource.GENERATED, ScheduleSource.IMPORTED])
+@pytest.mark.parametrize("subgroup_count", [0, 1, 2])
+def test_subgroup_split_is_checked_without_scheduled_entries(
+    problem: ScheduleProblem, source: ScheduleSource, subgroup_count: int
+) -> None:
+    data = replace(problem, workloads=(), subgroups=problem.subgroups[:subgroup_count])
+    existing = schedule()
+    if source is ScheduleSource.IMPORTED:
+        existing = replace(existing, source=source, job_id=None)
+
+    conflicts = validate_schedule(existing, data)
+
+    if subgroup_count == 1:
+        (conflict,) = conflicts
+        assert conflict.code == "INCOMPLETE_SUBGROUP_SPLIT"
+        assert conflict.details == {"group_id": str(PARENT)}
+        assert conflict.entry_ids == ()
+    else:
+        assert conflicts == []
+
+
 def test_participant_overlap_respects_subgroups_streams_and_half_open_intervals(
     problem: ScheduleProblem,
 ) -> None:

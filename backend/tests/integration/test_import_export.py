@@ -682,6 +682,43 @@ def test_project_export_rejects_active_jobs(api, container, objects):
     assert objects == {}
 
 
+@pytest.mark.parametrize("top_n", [True, "2", 2.0, 2, 0, -1, 2_147_483_648])
+def test_project_archive_requires_strict_integer_top_n(api, container, objects, top_n):
+    owner = sign_in(api)
+    source = new_project(api, owner)
+    now = container.clock.now()
+    with container.uow() as uow:
+        uow.jobs.add(
+            Job(
+                id=uuid4(),
+                project_id=UUID(source),
+                job_type=JobType.GENERATE,
+                status=JobStatus.FAILED,
+                result_options=ResultOptions(ResultMode.TOP_N, 2),
+                created_at=now,
+                finished_at=now,
+                error_message="Ошибка расчёта",
+            )
+        )
+        uow.commit()
+    _, content = export(api, owner, source, scope="PROJECT", file_format="json")
+    document = archive_document(content)
+    document["jobs"][0]["job"]["result_options"]["top_n"] = top_n
+    target = new_project(api, owner)
+
+    result = upload(api, owner, target, "PROJECT", "архив.json", json.dumps(document)).json()
+    with container.uow() as uow:
+        jobs = uow.jobs.list_in_project(UUID(target))
+        if type(top_n) is int and top_n == 2:
+            assert result["errors"] == []
+            (job,) = jobs
+            assert job.result_options == ResultOptions(ResultMode.TOP_N, 2)
+        else:
+            assert result["errors"]
+            assert result["imported_count"] == 0
+            assert not jobs
+
+
 @pytest.mark.parametrize("selective_pin", [False, True])
 def test_project_archive_restores_job_input_and_diagnostics_for_new_owner(
     api, container, objects, selective_pin

@@ -1,6 +1,7 @@
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import time
+from functools import partial
 from itertools import combinations
 from math import comb
 from typing import Literal
@@ -443,10 +444,8 @@ def iter_placements(
             if domain is None:
                 continue
 
-        def allowed(prefix, tail, remaining):
-            return can_extend(domain, prefix, tail, remaining)
-
-        if can_extend is not None and not allowed(
+        allowed = partial(can_extend, domain) if can_extend is not None else None
+        if allowed is not None and not allowed(
             (), domain.teachers, requirements.workload.required_teacher_count
         ):
             continue
@@ -454,7 +453,7 @@ def iter_placements(
             domain.teachers,
             requirements.workload.required_teacher_count,
             control,
-            can_extend=allowed if can_extend is not None else None,
+            can_extend=allowed,
         ):
             for room in domain.rooms:
                 check_cancelled(control)

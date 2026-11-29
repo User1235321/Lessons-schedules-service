@@ -5,13 +5,14 @@ import tracemalloc
 from math import comb
 from time import perf_counter
 
-from app.domain.scheduling.solver import SolverStatus
 from solver_performance_cases import (
     generation_result,
     independent_problem,
     lab_problem,
     reprocessing_result,
 )
+
+from app.domain.scheduling.solver import SolverStatus
 from tests.unit.test_feasible_solver import RecordingControl
 
 

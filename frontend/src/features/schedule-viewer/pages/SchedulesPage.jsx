@@ -32,6 +32,9 @@ export default function SchedulesPage() {
   return (
     <Stack spacing={3} sx={{ py: 2 }}>
       <Typography component="h2" variant="h5">Расписания</Typography>
+      <Box><Button component={RouterLink} to={paths.projectSection(projectId, "files")} variant="contained">
+        Загрузить расписание
+      </Button></Box>
       <Stack component="form" onSubmit={openSchedule} direction={{ xs: "column", sm: "row" }}
         spacing={1} sx={{ alignItems: { sm: "flex-start" } }}>
         <TextField label="ID сохранённого расписания" size="small" value={value}

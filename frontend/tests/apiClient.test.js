@@ -61,6 +61,19 @@ describe("request", () => {
     expect(init.credentials).toBe("include");
   });
 
+  it("sends multipart data without forcing a JSON content type", async () => {
+    setAccessToken("token-1");
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { imported_count: 1 }));
+    const body = new FormData();
+    body.append("import_mode", "SCHEDULE");
+    body.append("file", new File(["{}"], "schedule.json"));
+    await api.post("/projects/p1/imports", body);
+    const { init } = call(0);
+    expect(init.body).toBe(body);
+    expect(init.headers["Content-Type"]).toBeUndefined();
+    expect(init.headers.Authorization).toBe("Bearer token-1");
+  });
+
   it("returns null for 204 No Content", async () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
 

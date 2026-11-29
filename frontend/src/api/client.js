@@ -59,7 +59,8 @@ async function readBody(response) {
 
 async function send(path, { method = "GET", body, headers = {}, auth = true, signal }) {
   const requestHeaders = { Accept: "application/json", ...headers };
-  if (body !== undefined) {
+  const multipart = body instanceof FormData;
+  if (body !== undefined && !multipart) {
     requestHeaders["Content-Type"] = "application/json";
   }
   if (auth && accessToken) {
@@ -70,7 +71,7 @@ async function send(path, { method = "GET", body, headers = {}, auth = true, sig
     return await fetch(`${API_BASE_URL}${path}`, {
       method,
       headers: requestHeaders,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined || multipart ? body : JSON.stringify(body),
       // Refresh-cookie нужна для /auth/refresh и /auth/logout
       credentials: "include",
       signal

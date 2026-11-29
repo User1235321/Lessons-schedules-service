@@ -16,6 +16,7 @@ from app.domain.scheduling.solver import ScheduleVariant, SolverResult, SolverSt
 from app.domain.shared.ids import ScheduleEntryId
 from app.domain.shared.week import Weekday
 from app.infrastructure.persistence.repositories.jobs import SqlJobRepository
+from app.infrastructure.persistence.repositories.schedules import SqlScheduleRepository
 
 
 def solved_result() -> SolverResult:
@@ -165,6 +166,36 @@ def test_accepted_cancellation_wins_before_result_commit(
 
     monkeypatch.setattr(SqlJobRepository, "get_for_update", cancel_before_final_lock)
     assert process.execute(message)
+    assert current_job(container, job).status is JobStatus.CANCELLED
+    with container.uow() as uow:
+        assert uow.schedules.list_for_job(project.id, job.id) == []
+
+
+def test_cancellation_during_variant_write_rolls_back_the_result(
+    scheduling_context: tuple, monkeypatch
+) -> None:
+    container, owner, project = scheduling_context
+    job, process, message = prepare(scheduling_context)
+    staged = Event()
+    resume = Event()
+    add = SqlScheduleRepository.add
+
+    def pause_after_writing(repository, schedule):
+        add(repository, schedule)
+        staged.set()
+        assert resume.wait(10)
+
+    monkeypatch.setattr(SqlScheduleRepository, "add", pause_after_writing)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        work = executor.submit(process.execute, message)
+        try:
+            assert staged.wait(5)
+            cancel = executor.submit(container.cancel_generation_job().execute, owner.id, job.id)
+            assert cancel.result(timeout=2).job.status is JobStatus.RUNNING
+        finally:
+            resume.set()
+        assert work.result(timeout=5)
+
     assert current_job(container, job).status is JobStatus.CANCELLED
     with container.uow() as uow:
         assert uow.schedules.list_for_job(project.id, job.id) == []

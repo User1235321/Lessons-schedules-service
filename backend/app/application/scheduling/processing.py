@@ -154,26 +154,43 @@ class ProcessJob:
         error_message: str | None = None,
     ) -> None:
         with self.uow:
-            current = self.uow.jobs.get_for_update(job.project_id, job.id)
-            if current is None or current.status is not JobStatus.RUNNING:
+            variants = (
+                result if status is JobStatus.COMPLETED and result is not None and result.variants
+                else None
+            )
+            if variants is not None and not self.uow.jobs.lock_running_for_result(
+                job.project_id, job.id
+            ):
                 return
-            if status is JobStatus.COMPLETED:
-                try:
-                    if self.state.is_cancel_requested(job.id):
-                        status = JobStatus.CANCELLED
+
+            # Запись вариантов совместима с командой отмены. Точка сохранения
+            # позволяет отбросить их, если отмена поступила до финальной проверки.
+            with self.uow.nested() as staging:
+                staged_at = None
+                if variants is not None:
+                    staged_at = self.clock.now()
+                    self._save_variants(job.finish(status, staged_at), variants)
+                current = self.uow.jobs.get_for_update(job.project_id, job.id)
+                if current is None or current.status is not JobStatus.RUNNING:
+                    return
+                if status is JobStatus.COMPLETED:
+                    try:
+                        if self.state.is_cancel_requested(job.id):
+                            status = JobStatus.CANCELLED
+                            result = None
+                    except JobStateStoreError:
+                        status = JobStatus.FAILED
                         result = None
-                except JobStateStoreError:
-                    status = JobStatus.FAILED
-                    result = None
-                    error_message = "Не удалось проверить отмену перед сохранением результата"
-            finished = current.finish(status, self.clock.now(), error_message)
-            if result is not None:
-                if result.status is SolverStatus.INFEASIBLE:
+                        error_message = "Не удалось проверить отмену перед сохранением результата"
+                completed_at = staged_at if status is JobStatus.COMPLETED else None
+                finished = current.finish(status, completed_at or self.clock.now(), error_message)
+                if result is not None and result.status is SolverStatus.INFEASIBLE:
                     diagnostics = result.diagnostics or (
                         SolverDiagnostic("Допустимое размещение занятий не найдено"),
                     )
                     finished = replace(finished, diagnostics=diagnostics)
-                self._save_variants(finished, result)
+                if status is JobStatus.COMPLETED or variants is None:
+                    staging.commit()
             self.uow.jobs.save(finished)
             self.uow.commit()
         self._finalize_state(finished)

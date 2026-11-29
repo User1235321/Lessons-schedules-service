@@ -24,6 +24,7 @@ from app.domain.scheduling.resources import (
 )
 from app.domain.scheduling.schedule import LessonFormat, ScheduleEntry, TeacherAssignment
 from app.domain.scheduling.solver import SolverControl, SolverDiagnostic
+from app.domain.scheduling.validation import incomplete_subgroup_conflicts
 from app.domain.shared.ids import ScheduleEntryId
 from app.domain.shared.week import Weekday
 
@@ -187,6 +188,12 @@ def _suitable_rooms(
     )
 
 
+def incomplete_subgroup_diagnostics(problem: ScheduleProblem) -> tuple[SolverDiagnostic, ...]:
+    return tuple(
+        SolverDiagnostic(conflict.message) for conflict in incomplete_subgroup_conflicts(problem)
+    )
+
+
 def prepare_requirements(
     problem: ScheduleProblem, control: SolverControl
 ) -> tuple[tuple[LessonRequirements, ...], tuple[SolverDiagnostic, ...]]:
@@ -195,7 +202,7 @@ def prepare_requirements(
     subgroups = {subgroup.id: subgroup for subgroup in problem.subgroups}
     streams = {stream.id: (stream.name, stream.group_ids) for stream in problem.streams}
     requirements: list[LessonRequirements] = []
-    diagnostics: list[SolverDiagnostic] = []
+    diagnostics = list(incomplete_subgroup_diagnostics(problem))
     unary_kinds = {
         ConstraintKind.MIN_START_TIME,
         ConstraintKind.MAX_END_TIME,

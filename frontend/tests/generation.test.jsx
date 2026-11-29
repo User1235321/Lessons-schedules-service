@@ -282,6 +282,10 @@ describe("Generation: progress and result", () => {
   it("keeps polling after a temporary failure", async () => {
     const job = { status: "QUEUED", progress: null, error_message: null };
     const { fetchMock } = await startCalculation({ job });
+    Object.assign(job, { status: "RUNNING", progress: 10 });
+    await nextPoll();
+    expect(await screen.findByText("10%")).toBeTruthy();
+
     const respond = fetchMock.getMockImplementation();
     fetchMock.mockImplementation(async (url, init) =>
       isJobGet([url, init]) ? Promise.reject(new TypeError("Failed to fetch")) : respond(url, init)
@@ -291,11 +295,13 @@ describe("Generation: progress and result", () => {
     expect(await screen.findByText(/Не удаётся получить состояние расчёта/)).toBeTruthy();
 
     fetchMock.mockImplementation(respond);
-    Object.assign(job, { status: "RUNNING", progress: 10 });
     await nextPoll();
 
-    expect(await screen.findByText("Выполняется")).toBeTruthy();
-    expect(screen.queryByText(/Не удаётся получить состояние расчёта/)).toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByText(/Не удаётся получить состояние расчёта/)).toBeNull();
+    });
+    expect(screen.getByText("Выполняется")).toBeTruthy();
+    expect(screen.getByText("10%")).toBeTruthy();
   });
 
   it("stops following a job that disappeared on the server", async () => {

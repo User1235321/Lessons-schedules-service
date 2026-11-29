@@ -5,7 +5,15 @@ from functools import partial
 from typing import Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    TypeAdapter,
+    field_validator,
+)
 
 from app.api.schemas.archive_graph import ArchiveGraph
 from app.api.schemas.transfer_values import check_nesting, check_storage_values
@@ -25,12 +33,15 @@ class PortableJob(BaseModel):
 
     @field_validator("job", mode="before")
     @classmethod
-    def validate_job_dates(cls, value):
+    def validate_job_input(cls, value):
         if isinstance(value, dict):
             date = TypeAdapter(AwareDatetime)
             for name in ("created_at", "started_at", "finished_at"):
                 if value.get(name) is not None:
                     date.validate_python(value[name])
+            options = value.get("result_options")
+            if isinstance(options, dict):
+                TypeAdapter(StrictInt | None).validate_python(options.get("top_n"))
         return value
 
 
@@ -143,6 +154,12 @@ def restore_job(record: PortableJob, mapping, destination: ProjectId) -> Archive
             fixed_entry_ids=tuple(
                 _reference(mapping, "entries", key, historical=True)
                 for key in existing.fixed_entry_ids
+            ),
+            pins=tuple(
+                replace(
+                    pin, entry_id=_reference(mapping, "entries", pin.entry_id, historical=True)
+                )
+                for pin in existing.pins
             ),
         )
     restored = replace(

@@ -9,12 +9,14 @@ import pytest
 from app.api.schemas.archive_graph import decode_archive_document
 from app.application.scheduling.validation_data import load_validation_data
 from app.domain.scheduling.job import (
+    EntryPinField,
     ExistingScheduleInput,
     Job,
     JobStatus,
     JobType,
     ResultMode,
     ResultOptions,
+    ScheduleEntryPin,
     SolverDiagnostic,
 )
 from app.domain.scheduling.schedule import CriterionScore, ScheduleSource
@@ -680,7 +682,47 @@ def test_project_export_rejects_active_jobs(api, container, objects):
     assert objects == {}
 
 
-def test_project_archive_restores_job_input_and_diagnostics_for_new_owner(api, container, objects):
+@pytest.mark.parametrize("top_n", [True, "2", 2.0, 2, 0, -1, 2_147_483_648])
+def test_project_archive_requires_strict_integer_top_n(api, container, objects, top_n):
+    owner = sign_in(api)
+    source = new_project(api, owner)
+    now = container.clock.now()
+    with container.uow() as uow:
+        uow.jobs.add(
+            Job(
+                id=uuid4(),
+                project_id=UUID(source),
+                job_type=JobType.GENERATE,
+                status=JobStatus.FAILED,
+                result_options=ResultOptions(ResultMode.TOP_N, 2),
+                created_at=now,
+                finished_at=now,
+                error_message="Ошибка расчёта",
+            )
+        )
+        uow.commit()
+    _, content = export(api, owner, source, scope="PROJECT", file_format="json")
+    document = archive_document(content)
+    document["jobs"][0]["job"]["result_options"]["top_n"] = top_n
+    target = new_project(api, owner)
+
+    result = upload(api, owner, target, "PROJECT", "архив.json", json.dumps(document)).json()
+    with container.uow() as uow:
+        jobs = uow.jobs.list_in_project(UUID(target))
+        if type(top_n) is int and top_n == 2:
+            assert result["errors"] == []
+            (job,) = jobs
+            assert job.result_options == ResultOptions(ResultMode.TOP_N, 2)
+        else:
+            assert result["errors"]
+            assert result["imported_count"] == 0
+            assert not jobs
+
+
+@pytest.mark.parametrize("selective_pin", [False, True])
+def test_project_archive_restores_job_input_and_diagnostics_for_new_owner(
+    api, container, objects, selective_pin
+):
     owner = sign_in(api)
     recipient = sign_in(api, "recipient@example.org")
     source = new_project(api, owner)
@@ -700,13 +742,17 @@ def test_project_archive_restores_job_input_and_diagnostics_for_new_owner(api, c
             Job(
                 id=job_id,
                 project_id=UUID(source),
-                job_type=JobType.REOPTIMIZE_MIN_CHANGES,
+                job_type=JobType.AUTO_REPAIR,
                 status=JobStatus.FAILED,
                 result_options=ResultOptions(),
                 created_at=schedule.created_at,
                 finished_at=schedule.created_at,
                 error_message="Ошибка расчёта",
-                existing=ExistingScheduleInput(schedule=snapshot, fixed_entry_ids=(entry.id,)),
+                existing=ExistingScheduleInput(
+                    schedule=snapshot,
+                    fixed_entry_ids=() if selective_pin else (entry.id,),
+                    pins=(ScheduleEntryPin(entry.id, (EntryPinField.DAY,)),) if selective_pin else (),
+                ),
                 diagnostics=(SolverDiagnostic("Удалённая нагрузка", workload_ids=(orphan,)),),
             )
         )
@@ -724,8 +770,13 @@ def test_project_archive_restores_job_input_and_diagnostics_for_new_owner(api, c
         assert job.existing.schedule.id == UUID(result["schedule_ids"][0])
         assert job.existing.schedule.project_id == UUID(target)
         entry = job.existing.schedule.entries[0]
-        assert job.existing.fixed_entry_ids == (entry.id,)
-        assert entry.workload_id != orphan
+        if selective_pin:
+            assert job.existing.pins == (ScheduleEntryPin(entry.id, (EntryPinField.DAY,)),)
+            assert job.existing.fixed_entry_ids == ()
+        else:
+            assert job.existing.fixed_entry_ids == (entry.id,)
+            assert job.existing.pins == ()
+        assert entry.workload_id is not None and entry.workload_id != orphan
         assert job.diagnostics[0].workload_ids == (entry.workload_id,)
         assert uow.job_outbox.get_pending_for_update() is None
     files = api.get(f"/projects/{target}/files", headers=recipient).json()
@@ -733,6 +784,34 @@ def test_project_archive_restores_job_input_and_diagnostics_for_new_owner(api, c
     assert copied["schedule_id"] == result["schedule_ids"][0]
     assert api.get("/files/" + copied["id"], headers=recipient).content == original
     assert api.get("/files/" + copied["id"], headers=owner).status_code == 404
+
+
+def test_archive_imported_schedule_drops_missing_live_references(api, objects):
+    owner = sign_in(api)
+    source = new_project(api, owner)
+    original = [{
+        "week": "ODD", "weekday": "MONDAY", "start_time": "09:00", "end_time": "10:40",
+        "subject_name": "Алгебра", "room_name": "101",
+        "teachers": [{"display_name": "Иванов"}],
+    }]
+    saved = upload(api, owner, source, "SCHEDULE", "занятия.json", json.dumps(original)).json()
+    assert saved["errors"] == []
+    _, content = export(api, owner, source, scope="PROJECT", file_format="json")
+    document = archive_document(content)
+    entry = document["schedules"][0]["entries"][0]
+    entry["workload_id"] = str(uuid4())
+    entry["room_id"] = str(uuid4())
+    entry["teachers"][0]["teacher_id"] = str(uuid4())
+
+    target = new_project(api, owner)
+    result = upload(api, owner, target, "PROJECT", "архив.json", json.dumps(document)).json()
+    assert result["errors"] == []
+    restored = api.get("/schedules/" + result["schedule_ids"][0], headers=owner).json()
+    (entry,) = restored["entries"]
+    assert entry["workload_id"] is None
+    assert entry["room_id"] is None and entry["room_name"] == "101"
+    assert entry["teachers"] == [{"teacher_id": None, "display_name": "Иванов"}]
+    assert entry["subject_name"] == "Алгебра"
 
 
 def test_repeated_project_exports_share_content_and_restore_every_file(api, objects):

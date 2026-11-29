@@ -347,12 +347,25 @@ def test_subgroups_can_study_simultaneously_if_teachers_differ() -> None:
     assert len({entry.teachers[0].teacher_id for entry in entries}) == 2
 
 
+def test_single_subgroup_prevents_generation() -> None:
+    source = problem(subgroups=(SubgroupSnapshot(LEFT, GROUP, "1", 10),))
+
+    result = solve(source)
+
+    assert result.status is SolverStatus.INFEASIBLE
+    assert not result.variants
+    assert any("П-101" in diagnostic.message for diagnostic in result.diagnostics)
+
+
 def test_parent_availability_also_limits_subgroup_placements() -> None:
     source = problem(
         workloads=(workload(target=LEFT, kind=WorkloadTargetKind.SUBGROUP),),
         teachers=(teacher(availability=(window(time(9), time(11)),)),),
         groups=(GroupSnapshot(GROUP, "П-101", 20, (window(time(10), time(11)),)),),
-        subgroups=(SubgroupSnapshot(LEFT, GROUP, "1", 10),),
+        subgroups=(
+            SubgroupSnapshot(LEFT, GROUP, "1", 10),
+            SubgroupSnapshot(RIGHT, GROUP, "2", 10),
+        ),
     )
 
     result = solve(source)
@@ -384,7 +397,10 @@ def test_group_lesson_cannot_overlap_its_subgroup_lesson() -> None:
             workload(SECOND_WORKLOAD, LEFT, WorkloadTargetKind.SUBGROUP),
         ),
         teachers=(teacher(), teacher(SECOND_TEACHER)),
-        subgroups=(SubgroupSnapshot(LEFT, GROUP, "1", 10),),
+        subgroups=(
+            SubgroupSnapshot(LEFT, GROUP, "1", 10),
+            SubgroupSnapshot(RIGHT, GROUP, "2", 10),
+        ),
     )
 
     assert solve(source).status is SolverStatus.INFEASIBLE

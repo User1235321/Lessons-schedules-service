@@ -22,6 +22,10 @@ describe("validation", () => {
     expect(validateNewPassword("123456")).toBeNull();
     expect(validateNewPassword("x".repeat(20))).toBeNull();
     expect(validateNewPassword("x".repeat(21))).not.toBeNull();
+    expect(validateNewPassword("😀".repeat(5))).not.toBeNull();
+    expect(validateNewPassword("😀".repeat(6))).toBeNull();
+    expect(validateNewPassword("😀".repeat(20))).toBeNull();
+    expect(validateNewPassword("😀".repeat(21))).not.toBeNull();
   });
 
   it("only requires a password on login", () => {

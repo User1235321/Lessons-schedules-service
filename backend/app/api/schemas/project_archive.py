@@ -174,7 +174,7 @@ class ArchiveIds:
             raise InvalidValue("Повторяющийся идентификатор", field=kind)
         self.by_kind[kind][original] = self.ids.new_id()
 
-    def lookup(self, kind, value, field, *, historical=False):
+    def lookup(self, kind, value, field, *, historical=False, optional=False):
         if value is None:
             return None
         try:
@@ -183,6 +183,8 @@ class ArchiveIds:
             raise InvalidValue("Некорректная ссылка", field=field) from None
         mapping = self.by_kind[kind]
         if original not in mapping:
+            if optional:
+                return None
             if not historical:
                 raise InvalidValue("В архиве отсутствует связанный ресурс", field=field)
             missing = self.historical_ids[kind]
@@ -191,15 +193,17 @@ class ArchiveIds:
             return str(missing[original])
         return str(mapping[original])
 
-    def remap(self, row, *, historical=False):
+    def remap(self, row, *, historical=False, optional=False):
         if isinstance(row, list):
-            return [self.remap(item, historical=historical) for item in row]
+            return [self.remap(item, historical=historical, optional=optional) for item in row]
         if not isinstance(row, dict):
             return row
         result = {}
         for key, value in row.items():
             if key in _REFERENCES:
-                result[key] = self.lookup(_REFERENCES[key], value, key, historical=historical)
+                result[key] = self.lookup(
+                    _REFERENCES[key], value, key, historical=historical, optional=optional
+                )
             elif key == "group_ids" and isinstance(value, list):
                 result[key] = [
                     self.lookup("groups", item, key, historical=historical) for item in value
@@ -212,7 +216,7 @@ class ArchiveIds:
                     raise InvalidValue("Неизвестная область ограничения", field="scope")
                 result[key] = dict(value, id=self.lookup(kind, value["id"], "scope.id"))
             else:
-                result[key] = self.remap(value, historical=historical)
+                result[key] = self.remap(value, historical=historical, optional=optional)
         return result
 
 
@@ -248,7 +252,10 @@ def prepare_project(
             for row in source.entries:
                 check_nesting(row, "entries")
                 check_storage_values(row)
-                entry = ImportedEntry.model_validate(mapping.remap(row, historical=True)).to_entry(
+                imported = source.source is ScheduleSource.IMPORTED
+                entry = ImportedEntry.model_validate(
+                    mapping.remap(row, historical=not imported, optional=imported)
+                ).to_entry(
                     ScheduleEntryId(UUID(mapping.lookup("entries", row["id"], "entries.id")))
                     if archive.version == 2
                     else ScheduleEntryId(ids.new_id())

@@ -23,6 +23,7 @@ from app.domain.scheduling.resources import (
     RoomSnapshot,
     RoomType,
     StreamSnapshot,
+    SubgroupSnapshot,
     SubjectSnapshot,
     TeachingCapability,
 )
@@ -39,6 +40,7 @@ from app.domain.shared.week import Weekday
 from app.scheduling.reprocessing import ExistingScheduleSolver, _distance
 from tests.unit.test_feasible_solver import (
     GROUP,
+    LEFT,
     MONDAY,
     ROOM,
     SECOND_TEACHER,
@@ -134,11 +136,22 @@ def test_change_count_compares_all_five_fields_and_ignores_teacher_order():
         replace(original, weekday=Weekday.TUESDAY),
         replace(original, start_time=time(9), end_time=time(10)),
         replace(original, lesson_format=LessonFormat.REMOTE),
-        replace(original, room_id=ROOM, room_name="101"),
         replace(original, teachers=(first,)),
     ):
         assert _distance(original, changed) == 1
     assert _distance(original, replace(original, teachers=(second, first))) == 0
+    assigned_room = replace(original, room_id=ROOM, room_name="101")
+    assert _distance(assigned_room, replace(assigned_room, room_id=uuid4(), room_name="102")) == 1
+    assert _distance(original, assigned_room) == 0
+
+
+def test_change_count_ignores_unknown_assignments():
+    original = replace(entry(9), lesson_format=None, teachers=())
+    assigned = replace(entry(9), lesson_format=LessonFormat.ONSITE, room_id=ROOM, room_name="101")
+    assert _distance(original, assigned) == 0
+    partial = replace(original, teachers=assigned.teachers)
+    added_teacher = TeacherAssignment("Другой преподаватель", SECOND_TEACHER)
+    assert _distance(partial, replace(assigned, teachers=(*assigned.teachers, added_teacher))) == 0
 
 
 @pytest.mark.parametrize(
@@ -266,15 +279,61 @@ def test_import_without_workload_id_can_match_unique_workload():
     assert result.variants[0].entries[0].workload_id == WORKLOAD
 
 
-def test_import_without_workload_data_does_not_produce_invalid_generated_schedule():
+@pytest.mark.parametrize("job_type", [JobType.REOPTIMIZE_MIN_CHANGES, JobType.AUTO_REPAIR])
+def test_import_without_workload_data_does_not_produce_invalid_generated_schedule(job_type):
     original = replace(entry(9), workload_id=None)
     source = ExistingScheduleInput(schedule=schedule(original))
     result = ExistingScheduleSolver().solve(
-        source, JobType.REOPTIMIZE_FULL, problem(workloads=()), RecordingControl()
+        source, job_type, problem(workloads=()), RecordingControl()
     )
     assert result.status is SolverStatus.INFEASIBLE
     assert result.diagnostics
     assert not result.variants
+
+
+@pytest.mark.parametrize(
+    "job_type", [JobType.REOPTIMIZE_FULL, JobType.REOPTIMIZE_MIN_CHANGES, JobType.AUTO_REPAIR]
+)
+def test_reprocessing_rejects_incomplete_subgroup_split(job_type):
+    source = ExistingScheduleInput(schedule=schedule(entry(9)))
+    data = problem(subgroups=(SubgroupSnapshot(LEFT, GROUP, "1", 10),))
+    conflict = next(
+        item for item in validate_schedule(source.schedule, data)
+        if item.code == "INCOMPLETE_SUBGROUP_SPLIT"
+    )
+
+    result = ExistingScheduleSolver().solve(source, job_type, data, RecordingControl())
+
+    assert result.status is SolverStatus.INFEASIBLE
+    assert not result.variants
+    assert any(item.message == conflict.message for item in result.diagnostics)
+
+
+def test_full_reoptimization_uses_current_workload_instead_of_old_entries():
+    original = replace(entry(9), workload_id=uuid4())
+    source = ExistingScheduleInput(schedule=schedule(original))
+    data = problem(
+        workloads=(workload(occurrences=2),),
+        teachers=(teacher(availability=(window(time(9), time(11)),)),),
+    )
+    result = ExistingScheduleSolver().solve(
+        source, JobType.REOPTIMIZE_FULL, data, RecordingControl()
+    )
+    assert result.status is SolverStatus.SOLVED
+    entries = result.variants[0].entries
+    assert len(entries) == 2
+    assert all(item.workload_id == WORKLOAD for item in entries)
+    assert {item.start_time for item in entries} == {time(9), time(10)}
+
+
+def test_full_reoptimization_without_current_workloads_returns_empty_variant():
+    source = ExistingScheduleInput(schedule=schedule(entry(9)))
+    result = ExistingScheduleSolver().solve(
+        source, JobType.REOPTIMIZE_FULL, problem(workloads=()), RecordingControl()
+    )
+    assert result.status is SolverStatus.SOLVED
+    assert len(result.variants) == 1
+    assert result.variants[0].entries == ()
 
 
 def test_reprocessing_uses_actual_format_instead_of_requiring_workload_default():

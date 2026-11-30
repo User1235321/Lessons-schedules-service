@@ -35,7 +35,7 @@ def test_api_creates_reads_and_requests_cancellation(scheduling_context: tuple) 
     assert state.json()["progress"] is None
     assert state.json()["project_id"] == str(project.id)
     cancelled = client.post(f"/generation-jobs/{job_id}/cancel", headers=auth)
-    assert cancelled.status_code == 200
+    assert cancelled.status_code == 202
     with container.uow() as uow:
         message = uow.job_outbox.get_pending_for_update()
         job = uow.jobs.get(project.id, message.job_id)
@@ -64,7 +64,7 @@ def test_repeated_cancel_does_not_depend_on_progress(
         patch.setattr(container.redis, "get", failed_read)
         for _ in range(2):
             response = client.post(f"{url}/cancel", headers=auth)
-            assert response.status_code == 200
+            assert response.status_code == 202
             assert response.json()["status"] == status.value
             assert state.is_cancel_requested(job.id)
             assert container.redis.ttl(f"schedule-job:{job.id}:cancel") == -1
@@ -93,7 +93,7 @@ def test_cancel_write_failure_is_not_acknowledged(scheduling_context: tuple, mon
         failed_write.assert_called_once()
 
     assert not container.job_state().is_cancel_requested(job.id)
-    assert client.post(url, headers=auth).status_code == 200
+    assert client.post(url, headers=auth).status_code == 202
     assert container.job_state().is_cancel_requested(job.id)
 
 

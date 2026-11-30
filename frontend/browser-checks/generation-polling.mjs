@@ -89,7 +89,7 @@ async function waitForServer() {
 async function verifyProgress(page) {
   let polls = 0;
   await page.addInitScript(installMeasurements);
-  await page.route("**/api/**", async (route) => {
+  await page.route((url) => url.pathname.startsWith("/api/"), async (route) => {
     const path = new URL(route.request().url()).pathname;
     const reply = (json, status = 200) => route.fulfill({ json, status });
     if (path === "/api/auth/refresh") return reply({ access_token: "test-token" });
@@ -153,7 +153,14 @@ try {
   await waitForServer();
   browser = await chromium.launch({ channel: "chrome", headless: true });
   const page = await browser.newPage();
-  await verifyProgress(page);
+  page.on("pageerror", (error) => globalThis.console.error(error));
+  try {
+    await verifyProgress(page);
+  } catch (error) {
+    globalThis.console.error("Page URL:", page.url());
+    globalThis.console.error("Page text:", await page.locator("body").innerText());
+    throw error;
+  }
 } finally {
   if (browser) await browser.close();
   server.kill();

@@ -69,8 +69,8 @@ def create(path, body, token, *, expected=201):
     return result
 
 
-def prepare_project(token):
-    project = create(
+def empty_project(token):
+    return create(
         "/api/projects",
         {
             "name": "Compose smoke",
@@ -82,6 +82,10 @@ def prepare_project(token):
         },
         token,
     )
+
+
+def prepare_project(token):
+    project = empty_project(token)
     base = f"/api/projects/{project['id']}"
     subject = create(f"{base}/subjects", {"name": "Mathematics"}, token)
     availability = [
@@ -141,6 +145,69 @@ def verify_schedule(job_id, workload_id, token):
     assert stored["entries"] == schedule["entries"], stored
 
 
+def upload_file(base, token, mode, name, content):
+    boundary = uuid4().hex
+    data = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="import_mode"\r\n\r\n'
+        f'{mode}\r\n--{boundary}\r\nContent-Disposition: form-data; name="file"; '
+        f'filename="{name}"\r\nContent-Type: application/json\r\n\r\n'
+    ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+    }
+    http_request = Request(ORIGIN + base + "/imports", data=data, headers=headers, method="POST")
+    with urlopen(http_request, timeout=60) as response:
+        assert response.status == 200
+        return json.load(response)
+
+
+def download_file(file_id, token):
+    headers = {"Authorization": f"Bearer {token}"}
+    http_request = Request(f"{ORIGIN}/api/files/{file_id}", headers=headers)
+    with urlopen(http_request, timeout=60) as response:
+        assert response.status == 200
+        return response.read()
+
+
+def verify_large_project_archive(token):
+    source = empty_project(token)
+    base = f"/api/projects/{source['id']}"
+    originals = {}
+    for index, size in enumerate((13, 5)):
+        entry = {
+            "week": "ODD",
+            "weekday": "MONDAY",
+            "start_time": "09:00",
+            "end_time": "10:00",
+            "subject_name": f"Subject {index}",
+            "participant_label": "Group",
+            "teachers": [{"display_name": "Teacher"}],
+        }
+        name = f"schedule-{index}.json"
+        original = json.dumps([entry]).encode().ljust(size * 1024**2, b" ")
+        saved = upload_file(base, token, "SCHEDULE", name, original)
+        assert not saved["errors"], saved
+        originals[name] = original
+
+    exported = create(f"{base}/exports", {"scope": "PROJECT", "file_format": "json"}, token)
+    archive = download_file(exported["id"], token)
+    assert len(archive) > 20 * 1024**2
+    target = empty_project(token)
+    target_base = f"/api/projects/{target['id']}"
+    restored = upload_file(target_base, token, "PROJECT", "archive.json", archive)
+    assert not restored["errors"], restored
+    assert len(restored["schedule_ids"]) == len(originals)
+    files, _ = request(f"{target_base}/files", token=token)
+    for file in files:
+        if file["original_name"] in originals:
+            assert file["schedule_id"] in restored["schedule_ids"]
+            assert download_file(file["id"], token) == originals.pop(file["original_name"])
+    assert not originals
+    assert download_file(restored["file"]["id"], token) == archive
+    print("Compose large project archive round trip succeeded")
+
+
 def main():
     wait_for_api()
     index, _ = request("/")
@@ -157,6 +224,7 @@ def main():
     wait_for_result(job["job_id"], token)
     verify_schedule(job["job_id"], workload_id, token)
     print(f"Compose generation chain succeeded: {job['job_id']}")
+    verify_large_project_archive(token)
 
 
 if __name__ == "__main__":

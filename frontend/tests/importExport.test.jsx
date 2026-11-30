@@ -116,7 +116,10 @@ describe("Импорт ресурсов и восстановление", () => 
     expect(() => createResourceMapping({ id: "ID" })).toThrow();
     expect(() => createResourceMapping({ id: "A", name: "A" })).toThrow();
     expect(fileError({ name: "a.csv", size: 1 }, "PROJECT")).toBeTruthy();
-    expect(fileError({ name: "a.json", size: 16 * 1024 ** 2 + 1 }, "PROJECT")).toBeTruthy();
+    const largeFile = { name: "a.json", size: 16 * 1024 ** 2 + 1 };
+    expect(fileError(largeFile, "PROJECT")).toBeNull();
+    expect(fileError(largeFile, "SCHEDULE")).toBeTruthy();
+    expect(fileError(largeFile, "RESOURCE")).toBeTruthy();
   });
 });
 

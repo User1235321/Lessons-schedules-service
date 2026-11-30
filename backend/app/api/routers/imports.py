@@ -38,6 +38,13 @@ def read_upload(file: UploadFile) -> tuple[str, str, bytes]:
     return name, extension, content
 
 
+def read_project_archive(file: UploadFile) -> tuple[str, str, bytes]:
+    name = file.filename or ""
+    if PurePath(name).suffix.lower() != ".json":
+        raise UnsupportedFileFormat("Для переноса проекта нужен JSON")
+    return name, "json", file.file.read()
+
+
 @router.post("/projects/{project_id}/imports/preview")
 def preview_import(
     project_id: UUID,
@@ -78,9 +85,10 @@ def import_schedule(
     resource: Annotated[str | None, Form()] = None,
 ) -> ScheduleImportResponse:
     project = ProjectId(project_id)
-    name, extension, content = read_upload(file)
-    if import_mode == "PROJECT" and extension != "json":
-        raise UnsupportedFileFormat("Для переноса проекта нужен JSON")
+    if import_mode == "PROJECT":
+        name, extension, content = read_project_archive(file)
+    else:
+        name, extension, content = read_upload(file)
     if (import_mode == "RESOURCE") != (resource is not None):
         raise InvalidValue("Тип ресурса задаётся только при RESOURCE", field="resource")
     if import_mode == "PROJECT" and mapping is not None:

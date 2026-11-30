@@ -18,7 +18,7 @@ from pydantic import (
 from app.api.schemas.archive_graph import ArchiveGraph
 from app.api.schemas.transfer_values import check_nesting, check_storage_values
 from app.application.import_export.projects import ArchivedFile, ArchivedJob
-from app.domain.files import MAX_UPLOAD_BYTES, StoredFile, StoredFileCategory
+from app.domain.files import StoredFile, StoredFileCategory
 from app.domain.scheduling.job import ExistingScheduleInput, Job
 from app.domain.scheduling.problem import CriterionType, ScheduleProblem
 from app.domain.scheduling.schedule import Schedule
@@ -51,7 +51,7 @@ class PortableFile(BaseModel):
     category: StoredFileCategory
     original_name: str
     file_format: Literal["json", "csv", "xlsx", "ods"]
-    size_bytes: int = Field(ge=0, le=MAX_UPLOAD_BYTES)
+    size_bytes: int = Field(ge=0)
     created_at: AwareDatetime
     schedule_id: UUID | None
     job_id: UUID | None

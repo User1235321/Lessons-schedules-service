@@ -70,3 +70,16 @@ def test_archive_graph_detects_cycles_without_recursive_traversal():
     graph.objects["b"] = {"type": "manifest", "state": state, "files": [{"object_id": "a"}]}
     with pytest.raises(InvalidValue, match="Циклическая ссылка"):
         graph.reachable("a")
+
+def test_archive_serialization_preserves_canonical_bytes_across_chunks():
+    graph = ArchiveGraph()
+    state = graph.add({"type": "state", "data": {"version": 2, "name": 'Ёж "\\\n'}})
+    original = bytes(range(256)) * 1024
+    blob = graph.include(original, json_file=False)
+    root = graph.add({"type": "manifest", "state": state, "files": [{"object_id": blob}]})
+    chunks = list(graph.iter_serialized(root))
+    expected = canonical_json({"version": 3, "root": root, "objects": graph.objects})
+    assert b"".join(chunks) == graph.serialize(root) == expected
+    assert max(map(len, chunks)) <= 64 * 1024
+    document, restored = decode_archive_document(expected)
+    assert restored.materialize(document["files"][0]["content"]) == original

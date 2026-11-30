@@ -1,44 +1,59 @@
 import json
 from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
+from collections.abc import Iterator
 from hashlib import sha256
+from io import BytesIO
 
-from app.domain.files import MAX_UPLOAD_BYTES
 from app.domain.shared.errors import InvalidValue
 
 
+_CANONICAL_ENCODER = json.JSONEncoder(
+    ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
+)
+_CHUNK_SIZE = 64 * 1024
+
+
 def canonical_json(value) -> bytes:
-    return json.dumps(
-        value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
-    ).encode("utf-8")
+    return _CANONICAL_ENCODER.encode(value).encode("utf-8")
+
+
+def _node_chunks(node: dict) -> Iterator[bytes]:
+    content = node.get("content")
+    if set(node) == {"type", "content"} and node["type"] == "blob" and isinstance(content, str):
+        yield b'{"content":"'
+        for offset in range(0, len(content), _CHUNK_SIZE):
+            yield canonical_json(content[offset : offset + _CHUNK_SIZE])[1:-1]
+        yield b'","type":"blob"}'
+        return
+    for part in _CANONICAL_ENCODER.iterencode(node):
+        yield part.encode("utf-8")
+
+
+def _node_fingerprint(node: dict) -> tuple[str, int]:
+    digest = sha256()
+    size = 0
+    for chunk in _node_chunks(node):
+        digest.update(chunk)
+        size += len(chunk)
+    return digest.hexdigest(), size
 
 
 def _invalid(message: str) -> InvalidValue:
     return InvalidValue(message, field="file")
 
 
-def _digest(content: bytes) -> str:
-    return sha256(content).hexdigest()
-
-
 class ArchiveGraph:
     def __init__(self) -> None:
         self.objects: dict[str, dict] = {}
-        self._size = 0
         self._node_sizes: dict[str, int] = {}
         self._content_sizes: dict[str, int] = {}
 
     def add(self, node: dict) -> str:
-        encoded = canonical_json(node)
-        key = _digest(encoded)
+        key, size = _node_fingerprint(node)
         if key not in self.objects:
-            self._size += len(encoded)
-            if self._size > MAX_UPLOAD_BYTES:
-                raise InvalidValue(
-                    "Архив превышает лимит обратной загрузки 16 МиБ", field="file_format"
-                )
             self.objects[key] = node
-            self._node_sizes[key] = len(encoded)
+            self._node_sizes[key] = size
         return key
 
     def include(self, content: bytes, *, json_file: bool) -> str:
@@ -58,7 +73,7 @@ class ArchiveGraph:
             if not isinstance(document, dict) or document.get("version") != 3:
                 return None
             root, graph = ArchiveGraph.parse(document)
-            if graph.serialize(root) == content:
+            if graph._matches_serialization(root, content):
                 return root, graph
         except (ValueError, RecursionError, InvalidValue):
             return None
@@ -76,13 +91,12 @@ class ArchiveGraph:
         for key, node in objects.items():
             graph._validate_node(node)
             try:
-                encoded = canonical_json(node)
-                actual = _digest(encoded)
+                actual, size = _node_fingerprint(node)
             except (ValueError, RecursionError):
                 raise _invalid("Некорректное содержимое объекта архива") from None
             if key != actual:
                 raise _invalid("Контрольная сумма объекта не совпадает")
-            graph._node_sizes[key] = len(encoded)
+            graph._node_sizes[key] = size
         graph.objects = objects
         graph._node(root, "manifest")
         if graph.reachable(root) != set(objects):
@@ -150,20 +164,34 @@ class ArchiveGraph:
                 stack.extend((child, False) for child in self._dependencies(key))
         return visited
 
+    def iter_serialized(self, root: str) -> Iterator[bytes]:
+        keys = sorted(self.reachable(root))
+        yield b'{"objects":{'
+        for index, key in enumerate(keys):
+            if index:
+                yield b","
+            yield canonical_json(key)
+            yield b":"
+            yield from _node_chunks(self.objects[key])
+        yield b'},"root":'
+        yield canonical_json(root)
+        yield b',"version":3}'
+
     def serialize(self, root: str) -> bytes:
-        keys = self.reachable(root)
-        content = canonical_json(
-            {
-                "version": 3,
-                "root": root,
-                "objects": {key: self.objects[key] for key in keys},
-            }
-        )
-        if len(content) > MAX_UPLOAD_BYTES:
-            raise InvalidValue(
-                "Архив превышает лимит обратной загрузки 16 МиБ", field="file_format"
-            )
-        return content
+        with BytesIO() as output:
+            for chunk in self.iter_serialized(root):
+                output.write(chunk)
+            return output.getvalue()
+
+    def _matches_serialization(self, root: str, content: bytes) -> bool:
+        original = memoryview(content)
+        offset = 0
+        for chunk in self.iter_serialized(root):
+            end = offset + len(chunk)
+            if original[offset:end] != chunk:
+                return False
+            offset = end
+        return offset == len(content)
 
     def content_size(self, key: str) -> int:
         if key not in self._content_sizes:

@@ -1,10 +1,33 @@
 import { useEffect, useRef, useState } from "react";
 
+import { ApiError } from "../../api/client.js";
 import { rememberSchedules } from "../schedule-viewer/scheduleHistory.js";
 import { generationApi } from "./api.js";
 import { isFinal } from "./jobStatus.js";
 
-export const POLL_INTERVAL_MS = 1900;
+export const POLL_INTERVAL_MS = 1000;
+export const POLL_REQUEST_TIMEOUT_MS = 750;
+
+async function getJobWithDeadline(jobId, controller = new AbortController()) {
+  const { signal } = controller;
+  let onAbort;
+  const interrupted = new Promise((_, reject) => {
+    onAbort = () => reject(new ApiError({
+      status: 0,
+      code: "POLL_TIMEOUT",
+      message: "Истекло время ожидания состояния расчёта"
+    }));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  const timer = setTimeout(() => controller.abort(), POLL_REQUEST_TIMEOUT_MS);
+
+  try {
+    return await Promise.race([generationApi.get(jobId, { signal }), interrupted]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
+}
 
 const generationStorageKey = (projectId) => `generation-job:${projectId}`;
 
@@ -29,10 +52,7 @@ function storeJobId(key, jobId) {
 }
 
 function preferLatestStatus(current, next) {
-  if (current?.id !== next.id) {
-    return next;
-  }
-  if (isFinal(current.status) && !isFinal(next.status)) {
+  if (current?.id !== next.id || isFinal(current.status)) {
     return current;
   }
   if (current.status === "RUNNING" && next.status === "QUEUED") {
@@ -57,6 +77,8 @@ export function useGenerationJob(projectId, userId, {
   const [resultsError, setResultsError] = useState(null);
   const [resultsAttempt, setResultsAttempt] = useState(0);
   const requestVersion = useRef(0);
+  const pollRevision = useRef(0);
+  const pollControl = useRef(null);
   const restorationRequest = useRef(null);
   const startPending = useRef(false);
 
@@ -68,6 +90,7 @@ export function useGenerationJob(projectId, userId, {
     setPollError(null);
     setCancelError(null);
     setCancelRequested(false);
+    setCancelling(false);
     setStarting(true);
     try {
       const { job_id: id, status } = await startJob(options);
@@ -91,9 +114,11 @@ export function useGenerationJob(projectId, userId, {
 
     let stopped = false;
     if (restorationRequest.current?.id !== id) {
-      restorationRequest.current = { id, promise: generationApi.get(id) };
+      const controller = new AbortController();
+      restorationRequest.current = { id, controller, subscribers: 0, promise: getJobWithDeadline(id, controller) };
     }
     const request = restorationRequest.current;
+    request.subscribers += 1;
     request.promise
       .then((restored) => {
         if (!stopped) {
@@ -122,30 +147,44 @@ export function useGenerationJob(projectId, userId, {
 
     return () => {
       stopped = true;
+      request.subscribers -= 1;
+      queueMicrotask(() => {
+        if (request.subscribers === 0) request.controller.abort();
+      });
     };
   }, [key]);
 
   const cancel = async () => {
-    requestVersion.current += 1;
+    const version = ++requestVersion.current;
+    const revision = pollRevision.current;
+    const jobId = job.id;
+    let refresh = false;
     setCancelError(null);
     setCancelling(true);
     try {
-      const next = await generationApi.cancel(job.id);
-      setJob((current) => preferLatestStatus(current, next));
+      const next = await generationApi.cancel(jobId);
+      if (requestVersion.current !== version) return;
+
+      if (isFinal(next.status)) {
+        pollControl.current?.stop();
+      }
+      if (isFinal(next.status) || pollRevision.current === revision) {
+        setJob((current) => preferLatestStatus(current, next));
+      }
       setCancelRequested(!isFinal(next.status));
     } catch (error) {
+      if (requestVersion.current !== version) return;
       setCancelError(error);
       if (error.code === "JOB_NOT_CANCELLABLE") {
-        try {
-          const next = await generationApi.get(job.id);
-          setJob((current) => preferLatestStatus(current, next));
-          setCancelRequested(false);
-        } catch (refreshError) {
-          setCancelError(refreshError);
-        }
+        setCancelRequested(false);
+        refresh = true;
       }
     } finally {
-      setCancelling(false);
+      if (requestVersion.current === version) {
+        requestVersion.current += 1;
+        setCancelling(false);
+        if (refresh) pollControl.current?.refresh();
+      }
     }
   };
 
@@ -159,15 +198,36 @@ export function useGenerationJob(projectId, userId, {
     const jobId = job.id;
     let active = true;
     let timer;
+    let controller = null;
+    let refreshRequested = false;
+
+    function stop() {
+      active = false;
+      clearTimeout(timer);
+      controller?.abort();
+    }
+
+    function refresh() {
+      if (!active) return;
+      clearTimeout(timer);
+      if (controller) {
+        refreshRequested = true;
+      } else {
+        void poll();
+      }
+    }
 
     async function poll() {
+      if (!active || controller) return;
       const startedAt = Date.now();
       const version = requestVersion.current;
+      controller = new AbortController();
       let keepPolling = true;
 
       try {
-        const next = await generationApi.get(jobId);
-        if (active && requestVersion.current === version) {
+        const next = await getJobWithDeadline(jobId, controller);
+        if (active && requestVersion.current === version && next.id === jobId) {
+          pollRevision.current += 1;
           setPollError(null);
           setJob((current) => preferLatestStatus(current, next));
           keepPolling = !isFinal(next.status);
@@ -184,18 +244,24 @@ export function useGenerationJob(projectId, userId, {
           }
         }
       } finally {
+        controller = null;
         if (active && keepPolling) {
           const elapsed = Date.now() - startedAt;
-          timer = setTimeout(poll, Math.max(0, POLL_INTERVAL_MS - elapsed));
+          const delay = refreshRequested ? 0 : Math.max(0, POLL_INTERVAL_MS - elapsed);
+          refreshRequested = false;
+          timer = setTimeout(poll, delay);
+        } else {
+          stop();
         }
       }
     }
 
+    pollControl.current = { stop, refresh };
     timer = setTimeout(poll, POLL_INTERVAL_MS);
 
     return () => {
-      active = false;
-      clearTimeout(timer);
+      stop();
+      pollControl.current = null;
     };
   }, [key, job?.id, shouldPoll]);
 

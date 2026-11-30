@@ -1,7 +1,7 @@
-import { renderHook, screen, waitFor } from "@testing-library/react";
+import { act, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { POLL_INTERVAL_MS, useGenerationJob } from "../src/features/generation/useGenerationJob.js";
+import { POLL_INTERVAL_MS, POLL_REQUEST_TIMEOUT_MS, useGenerationJob } from "../src/features/generation/useGenerationJob.js";
 import { findHeading, renderRoute, stubBackend } from "./renderRoute.jsx";
 
 const isStart = ([url, init]) =>
@@ -127,7 +127,7 @@ describe("Generation: progress and result", () => {
     expect(await screen.findByText("70%")).toBeTruthy();
   });
 
-  it("starts consecutive polls two seconds apart when responses take 500 ms", async () => {
+  it("starts consecutive polls at the configured interval when responses take 500 ms", async () => {
     const { fetchMock } = await startCalculation();
     const respond = fetchMock.getMockImplementation();
     const startedAt = [];
@@ -148,27 +148,64 @@ describe("Generation: progress and result", () => {
     expect(startedAt[2] - startedAt[1]).toBe(POLL_INTERVAL_MS);
   });
 
-  it("never starts concurrent polls even when the server takes over two seconds", async () => {
-    const { fetchMock } = await startCalculation();
+  it("aborts slow polls at the deadline without concurrent requests and recovers", async () => {
+    const job = { status: "QUEUED", progress: null, error_message: null };
+    const { fetchMock } = await startCalculation({ job });
     const respond = fetchMock.getMockImplementation();
+    const signals = [];
     let requestsInFlight = 0;
     let maxConcurrent = 0;
 
-    fetchMock.mockImplementation(async (url, init) => {
-      if (!isJobGet([url, init])) {
-        return respond(url, init);
-      }
+    fetchMock.mockImplementation((url, init) => {
+      if (!isJobGet([url, init])) return respond(url, init);
+      signals.push(init.signal);
       requestsInFlight += 1;
       maxConcurrent = Math.max(maxConcurrent, requestsInFlight);
-      await new Promise((resolve) => setTimeout(resolve, 2500));
-      requestsInFlight -= 1;
-      return respond(url, init);
+      return new Promise((_, reject) => {
+        init.signal.addEventListener("abort", () => {
+          requestsInFlight -= 1;
+          reject(init.signal.reason);
+        }, { once: true });
+      });
     });
 
-    await vi.advanceTimersByTimeAsync(7600);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS + POLL_REQUEST_TIMEOUT_MS);
+    });
+    expect(signals[0].aborted).toBe(true);
+    expect(screen.getByText(/Истекло время ожидания состояния расчёта/)).toBeTruthy();
 
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    });
+    expect(signals[1].aborted).toBe(true);
     expect(maxConcurrent).toBe(1);
-    expect(fetchMock.mock.calls.filter(isJobGet).length).toBeGreaterThanOrEqual(2);
+
+    Object.assign(job, { status: "RUNNING", progress: 50 });
+    fetchMock.mockImplementation(respond);
+    await nextPoll();
+    expect(await screen.findByText("50%")).toBeTruthy();
+    expect(screen.queryByText(/Не удаётся получить состояние расчёта/)).toBeNull();
+  });
+
+  it("aborts an in-flight poll on unmount", async () => {
+    sessionStorage.setItem("generation-job:42", "job-1");
+    const fetchMock = stubBackend({ job: { status: "RUNNING", progress: 10 } });
+    const { result, unmount } = renderHook(() => useGenerationJob("42"));
+    await waitFor(() => expect(result.current.job?.status).toBe("RUNNING"));
+
+    const respond = fetchMock.getMockImplementation();
+    let signal;
+    fetchMock.mockImplementation((url, init) => {
+      if (!isJobGet([url, init])) return respond(url, init);
+      signal = init.signal;
+      return new Promise(() => {});
+    });
+
+    await nextPoll();
+    expect(signal.aborted).toBe(false);
+    unmount();
+    expect(signal.aborted).toBe(true);
   });
 
   it("shows an unknown progress when the server has none", async () => {

@@ -1,4 +1,5 @@
 from collections import defaultdict
+from collections.abc import Iterable
 from uuid import UUID
 
 from sqlalchemy import delete, select, update
@@ -15,6 +16,7 @@ from app.infrastructure.persistence.mappers.schedules import (
     schedule_to_domain,
     schedule_to_row,
 )
+from app.infrastructure.persistence.models.academic import RoomRow, TeacherRow, WorkloadRow
 from app.infrastructure.persistence.models.projects import ProjectRow
 from app.infrastructure.persistence.models.schedules import (
     ScheduleEntryRow,
@@ -37,7 +39,7 @@ class SqlScheduleRepository:
                     "Расписание или вариант задания уже существует", schedule_id=str(schedule.id)
                 ) from error
             raise
-        self._add_entries(schedule)
+        self._add_entries(schedule, self._live_references(schedule))
 
     def get(self, project_id: ProjectId, schedule_id: ScheduleId) -> Schedule | None:
         return self._get(project_id, schedule_id, for_update=False)
@@ -102,22 +104,54 @@ class SqlScheduleRepository:
         )
         if updated is None:
             raise NotFound("Расписание не найдено", schedule_id=str(schedule.id))
+        references = self._live_references(schedule)
         self._session.execute(
             delete(ScheduleEntryRow).where(ScheduleEntryRow.schedule_id == schedule.id)
         )
-        self._add_entries(schedule)
+        self._add_entries(schedule, references)
 
-    def _add_entries(self, schedule: Schedule) -> None:
+    def _live_ids(
+        self,
+        model: type[WorkloadRow] | type[RoomRow] | type[TeacherRow],
+        project_id: ProjectId,
+        ids: Iterable[UUID | None],
+    ) -> set[UUID]:
+        requested = {resource_id for resource_id in ids if resource_id is not None}
+        if not requested:
+            return set()
+        return set(self._session.scalars(
+            select(model.id)
+            .where(model.project_id == project_id, model.id.in_(requested))
+            .order_by(model.id)
+            .with_for_update(read=True, key_share=True)
+        ))
+
+    def _live_references(self, schedule: Schedule) -> tuple[set[UUID], set[UUID], set[UUID]]:
+        return (
+            self._live_ids(WorkloadRow, schedule.project_id, (e.workload_id for e in schedule.entries)),
+            self._live_ids(RoomRow, schedule.project_id, (e.room_id for e in schedule.entries)),
+            self._live_ids(
+                TeacherRow, schedule.project_id,
+                (teacher.teacher_id for entry in schedule.entries for teacher in entry.teachers),
+            ),
+        )
+
+    def _add_entries(
+        self, schedule: Schedule, references: tuple[set[UUID], set[UUID], set[UUID]]
+    ) -> None:
+        workloads, rooms, teachers = references
         self._session.add_all(
-            entry_to_row(entry, schedule.id, position)
+            entry_to_row(entry, schedule, position, workloads, rooms)
             for position, entry in enumerate(schedule.entries)
         )
         self._session.flush()
         self._session.add_all(
             ScheduleEntryTeacherRow(
+                project_id=schedule.project_id,
                 entry_id=entry.id,
                 position=position,
-                teacher_id=teacher.teacher_id,
+                teacher_id=teacher.teacher_id if teacher.teacher_id in teachers else None,
+                historical_teacher_id=teacher.teacher_id,
                 display_name=teacher.display_name,
             )
             for entry in schedule.entries

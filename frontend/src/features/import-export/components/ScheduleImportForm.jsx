@@ -107,7 +107,7 @@ export default function ScheduleImportForm({ projectId, onImported, onBusyChange
         </TextField>
       )}
       <Typography color="text.secondary">
-        {mode === "PROJECT" ? "Выберите JSON-архив проекта до 16 МиБ. Восстановление возможно только в пустой проект."
+        {mode === "PROJECT" ? "Выберите JSON-архив проекта до 64 МиБ. Восстановление возможно только в пустой проект."
           : "Поддерживаются XLSX, ODS, CSV и JSON до 16 МиБ. Для таблиц первая строка содержит имена столбцов."}
       </Typography>
       <Box>

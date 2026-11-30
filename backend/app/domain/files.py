@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -6,6 +7,22 @@ from app.domain.shared.errors import DomainError, InvalidValue
 from app.domain.shared.ids import JobId, ProjectId, ScheduleId, StoredFileId, UserId
 
 MAX_UPLOAD_BYTES = 16 * 1024 * 1024
+MAX_PROJECT_ARCHIVE_BYTES = 64 * 1024 * 1024
+MAX_PROJECT_HISTORY_BYTES = 256 * 1024 * 1024
+MAX_PROJECT_HISTORY_FILES = 4096
+
+
+def validate_archive_history(sizes: Iterable[int]) -> None:
+    total = 0
+    for count, size in enumerate(sizes, 1):
+        total += size
+        if size > MAX_PROJECT_ARCHIVE_BYTES:
+            raise InvalidValue("Файл истории превышает лимит архива 64 МиБ", field="files")
+        if total > MAX_PROJECT_HISTORY_BYTES or count > MAX_PROJECT_HISTORY_FILES:
+            raise InvalidValue(
+                "История проекта превышает бюджет восстановления (256 МиБ или 4096 файлов)",
+                field="files",
+            )
 
 
 class StoredFileCategory(StrEnum):

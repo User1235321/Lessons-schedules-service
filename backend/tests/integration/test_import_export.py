@@ -7,8 +7,11 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from app.api.routers import imports
+from app.api.schemas import archive_graph
 from app.api.schemas.archive_graph import decode_archive_document
 from app.application.scheduling.validation_data import load_validation_data
+from app.domain import files as file_policy
 from app.domain.scheduling.job import (
     EntryPinField,
     ExistingScheduleInput,
@@ -915,3 +918,125 @@ def test_archive_object_checksum_failure_preserves_original(api, objects):
     result = upload(api, owner, target, "PROJECT", "архив.json", corrupt).json()
     assert result["imported_count"] == 0 and result["errors"][0]["field"] == "file"
     assert api.get("/files/" + result["file"]["id"], headers=owner).content == corrupt
+
+
+@pytest.mark.parametrize("sizes", [(13,), (13, 5)])
+def test_large_project_archives_restore_original_bytes_and_links(api, objects, sizes):
+    owner = sign_in(api)
+    source = new_project(api, owner)
+    originals = {}
+    for index, size in enumerate(sizes):
+        subject = f"Дисциплина {index}"
+        entry = {
+            "week": "ODD",
+            "weekday": "MONDAY",
+            "start_time": "09:00",
+            "end_time": "10:40",
+            "subject_name": subject,
+            "participant_label": "Группа",
+            "teachers": [{"display_name": "Преподаватель"}],
+        }
+        original = json.dumps([entry], ensure_ascii=False).encode().ljust(size * 1024**2, b" ")
+        name = f"расписание-{index}.json"
+        response = upload(api, owner, source, "SCHEDULE", name, original)
+        assert response.status_code == 200
+        saved = response.json()
+        assert saved["errors"] == [] and len(saved["schedule_ids"]) == 1
+        assert saved["file"]["schedule_id"] == saved["schedule_ids"][0]
+        originals[name] = (saved["file"], original, subject)
+
+    _, archive = export(api, owner, source, scope="PROJECT", file_format="json")
+    assert len(archive) > 16 * 1024**2
+    for iteration in range(2):
+        target = new_project(api, owner, f"Восстановление {iteration}")
+        response = upload(api, owner, target, "PROJECT", "архив.json", archive)
+        assert response.status_code == 200
+        restored = response.json()
+        assert restored["errors"] == [], restored
+        assert len(restored["schedule_ids"]) == len(sizes)
+        assert api.get("/files/" + restored["file"]["id"], headers=owner).content == archive
+        files = api.get(f"/projects/{target}/files", headers=owner).json()
+        for name, (old, original, subject) in originals.items():
+            copied = next(file for file in files if file["original_name"] == name)
+            assert copied["id"] != old["id"]
+            assert copied["schedule_id"] in restored["schedule_ids"]
+            assert copied["schedule_id"] != old["schedule_id"]
+            assert copied["size_bytes"] == old["size_bytes"]
+            assert api.get("/files/" + copied["id"], headers=owner).content == original
+            schedule = api.get("/schedules/" + copied["schedule_id"], headers=owner).json()
+            assert schedule["entries"][0]["subject_name"] == subject
+        if iteration == 0:
+            previous_archive = archive
+            _, archive = export(api, owner, target, scope="PROJECT", file_format="json")
+        else:
+            assert any(
+                api.get("/files/" + file["id"], headers=owner).content == previous_archive
+                for file in files
+                if file["original_name"] == "архив.json"
+            )
+
+
+def test_ordinary_import_still_rejects_files_over_16_mib(api, objects):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    response = upload(api, owner, project, "SCHEDULE", "large.json", b" " * (16 * 1024**2 + 1))
+    assert response.status_code == 413
+    assert response.json()["code"] == "FILE_TOO_LARGE"
+    assert api.get(f"/projects/{project}/files", headers=owner).json() == []
+
+
+def test_project_archive_upload_limit_is_checked_before_saving(api, objects, monkeypatch):
+    monkeypatch.setattr(imports, "MAX_PROJECT_ARCHIVE_BYTES", 1024)
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    accepted = upload(api, owner, project, "PROJECT", "limit.json", b" " * 1024)
+    assert accepted.status_code == 200
+    assert accepted.json()["errors"]
+    before = dict(objects)
+    rejected = upload(api, owner, project, "PROJECT", "large.json", b" " * 1025)
+    assert rejected.status_code == 413
+    assert rejected.json()["code"] == "FILE_TOO_LARGE"
+    assert objects == before
+
+
+def test_export_over_archive_budget_creates_no_file(api, objects, monkeypatch):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    _, content = export(api, owner, project, scope="PROJECT", file_format="json")
+    before = dict(objects)
+    monkeypatch.setattr(archive_graph, "MAX_PROJECT_ARCHIVE_BYTES", len(content))
+    result = api.post(
+        f"/projects/{project}/exports",
+        headers=owner,
+        json={"scope": "PROJECT", "file_format": "json"},
+    )
+    assert result.status_code == 422
+    assert objects == before
+
+
+def test_history_budget_is_shared_by_export_and_restore(api, objects, monkeypatch):
+    owner = sign_in(api)
+    source = new_project(api, owner)
+    original = b'[{"name":"Group","student_count":2}]'
+    for name in ("first.json", "second.json"):
+        saved = upload(api, owner, source, "RESOURCE", name, original, resource="groups")
+        assert saved.status_code == 200
+    _, archive = export(api, owner, source, scope="PROJECT", file_format="json")
+    monkeypatch.setattr(file_policy, "MAX_PROJECT_HISTORY_BYTES", len(original))
+    before = dict(objects)
+    refused = api.post(
+        f"/projects/{source}/exports",
+        headers=owner,
+        json={"scope": "PROJECT", "file_format": "json"},
+    )
+    assert refused.status_code == 422
+    assert objects == before
+    target = new_project(api, owner, "Empty")
+    response = upload(api, owner, target, "PROJECT", "archive.json", archive)
+    assert response.status_code == 200
+    result = response.json()
+    assert result["imported_count"] == 0
+    assert result["errors"][0]["field"] == "files"
+    assert api.get(f"/projects/{target}/groups", headers=owner).json() == []
+    assert api.get(f"/projects/{target}/files", headers=owner).json() == [result["file"]]
+    assert api.get("/files/" + result["file"]["id"], headers=owner).content == archive

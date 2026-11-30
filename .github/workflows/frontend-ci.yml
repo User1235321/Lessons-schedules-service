@@ -17,6 +17,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - uses: actions/setup-node@v4
         with:
@@ -26,3 +28,25 @@ jobs:
       - run: npm run lint
       - run: npm run test:ci
       - run: npm run build
+
+      - name: Install browser verification tool
+        run: npm install --no-save --package-lock=false playwright@1.56.1
+
+      - name: Measure generation polling on base revision
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          hook=src/features/generation/useGenerationJob.js
+          api=src/features/generation/api.js
+          if git diff --quiet "$BASE_SHA" HEAD -- "$hook" "$api"; then
+            exit 0
+          fi
+          trap 'git restore -- "$hook" "$api"' EXIT
+          git show "$BASE_SHA:frontend/$hook" > "$hook"
+          git show "$BASE_SHA:frontend/$api" > "$api"
+          node browser-checks/generation-polling.mjs --baseline
+
+      - name: Verify generation polling in Chromium
+        run: node browser-checks/generation-polling.mjs

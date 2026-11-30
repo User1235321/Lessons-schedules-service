@@ -5,8 +5,8 @@ import { rememberSchedules } from "../schedule-viewer/scheduleHistory.js";
 import { generationApi } from "./api.js";
 import { isFinal } from "./jobStatus.js";
 
-export const POLL_INTERVAL_MS = 1000;
-export const POLL_REQUEST_TIMEOUT_MS = 750;
+export const POLL_INTERVAL_MS = 600;
+export const POLL_REQUEST_TIMEOUT_MS = 1300;
 
 async function getJobWithDeadline(jobId, controller = new AbortController()) {
   const { signal } = controller;
@@ -76,8 +76,9 @@ export function useGenerationJob(projectId, userId, {
   const [resultsLoading, setResultsLoading] = useState(false);
   const [resultsError, setResultsError] = useState(null);
   const [resultsAttempt, setResultsAttempt] = useState(0);
-  const requestVersion = useRef(0);
-  const pollRevision = useRef(0);
+  const jobVersion = useRef(0);
+  const statusSequence = useRef(0);
+  const appliedSequence = useRef(0);
   const pollControl = useRef(null);
   const restorationRequest = useRef(null);
   const startPending = useRef(false);
@@ -85,7 +86,7 @@ export function useGenerationJob(projectId, userId, {
   const start = async (options) => {
     if (startPending.current || restoring || (job && !isFinal(job.status))) return;
     startPending.current = true;
-    requestVersion.current += 1;
+    jobVersion.current += 1;
     setStartError(null);
     setPollError(null);
     setCancelError(null);
@@ -155,33 +156,33 @@ export function useGenerationJob(projectId, userId, {
   }, [key]);
 
   const cancel = async () => {
-    const version = ++requestVersion.current;
-    const revision = pollRevision.current;
+    const version = jobVersion.current;
+    const sequence = ++statusSequence.current;
     const jobId = job.id;
     let refresh = false;
     setCancelError(null);
     setCancelling(true);
     try {
       const next = await generationApi.cancel(jobId);
-      if (requestVersion.current !== version) return;
+      if (jobVersion.current !== version || next.id !== jobId) return;
 
       if (isFinal(next.status)) {
         pollControl.current?.stop();
       }
-      if (isFinal(next.status) || pollRevision.current === revision) {
+      if (isFinal(next.status) || sequence > appliedSequence.current) {
+        appliedSequence.current = Math.max(appliedSequence.current, sequence);
         setJob((current) => preferLatestStatus(current, next));
       }
       setCancelRequested(!isFinal(next.status));
     } catch (error) {
-      if (requestVersion.current !== version) return;
+      if (jobVersion.current !== version) return;
       setCancelError(error);
       if (error.code === "JOB_NOT_CANCELLABLE") {
         setCancelRequested(false);
         refresh = true;
       }
     } finally {
-      if (requestVersion.current === version) {
-        requestVersion.current += 1;
+      if (jobVersion.current === version) {
         setCancelling(false);
         if (refresh) pollControl.current?.refresh();
       }
@@ -220,21 +221,32 @@ export function useGenerationJob(projectId, userId, {
     async function poll() {
       if (!active || controller) return;
       const startedAt = Date.now();
-      const version = requestVersion.current;
+      const version = jobVersion.current;
+      const sequence = ++statusSequence.current;
       controller = new AbortController();
       let keepPolling = true;
 
       try {
         const next = await getJobWithDeadline(jobId, controller);
-        if (active && requestVersion.current === version && next.id === jobId) {
-          pollRevision.current += 1;
+        if (active && jobVersion.current === version && next.id === jobId) {
           setPollError(null);
-          setJob((current) => preferLatestStatus(current, next));
-          keepPolling = !isFinal(next.status);
+          if (isFinal(next.status)) {
+            jobVersion.current += 1;
+            setCancelling(false);
+            setCancelRequested(false);
+            keepPolling = false;
+          }
+          if (!keepPolling || sequence > appliedSequence.current) {
+            appliedSequence.current = Math.max(appliedSequence.current, sequence);
+            setJob((current) => preferLatestStatus(current, next));
+          }
         }
       } catch (error) {
-        if (active && requestVersion.current === version) {
+        if (active && jobVersion.current === version) {
           if (error.code === "NOT_FOUND") {
+            jobVersion.current += 1;
+            setCancelling(false);
+            setCancelRequested(false);
             storeJobId(key, null);
             setJob(null);
             setPollError(error);

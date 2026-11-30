@@ -141,7 +141,7 @@ describe("Generation: progress and result", () => {
       return respond(url, init);
     });
 
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 3 + 750);
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 3 + 500);
 
     expect(startedAt).toHaveLength(3);
     expect(startedAt[1] - startedAt[0]).toBe(POLL_INTERVAL_MS);
@@ -158,6 +158,7 @@ describe("Generation: progress and result", () => {
 
     fetchMock.mockImplementation((url, init) => {
       if (!isJobGet([url, init])) return respond(url, init);
+      if (signals.length === 2) return respond(url, init);
       signals.push(init.signal);
       requestsInFlight += 1;
       maxConcurrent = Math.max(maxConcurrent, requestsInFlight);
@@ -175,17 +176,56 @@ describe("Generation: progress and result", () => {
     expect(signals[0].aborted).toBe(true);
     expect(screen.getByText(/Истекло время ожидания состояния расчёта/)).toBeTruthy();
 
+    Object.assign(job, { status: "RUNNING", progress: 50 });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+      await vi.advanceTimersByTimeAsync(POLL_REQUEST_TIMEOUT_MS + POLL_INTERVAL_MS);
     });
     expect(signals[1].aborted).toBe(true);
     expect(maxConcurrent).toBe(1);
-
-    Object.assign(job, { status: "RUNNING", progress: 50 });
-    fetchMock.mockImplementation(respond);
-    await nextPoll();
     expect(await screen.findByText("50%")).toBeTruthy();
     expect(screen.queryByText(/Не удаётся получить состояние расчёта/)).toBeNull();
+  });
+
+  it("keeps updating progress and reaches completion with a sustained 1000 ms response time", async () => {
+    sessionStorage.setItem("generation-job:42", "job-1");
+    const job = { status: "RUNNING", progress: 10, error_message: null };
+    const fetchMock = stubBackend({ job });
+    const { result } = renderHook(() => useGenerationJob("42"));
+    await waitFor(() => expect(result.current.job?.progress).toBe(10));
+    const respond = fetchMock.getMockImplementation();
+    let inFlight = 0;
+    let maxConcurrent = 0;
+
+    fetchMock.mockImplementation(async (url, init) => {
+      if (!isJobGet([url, init])) return respond(url, init);
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      inFlight -= 1;
+      expect(init.signal.aborted).toBe(false);
+      return respond(url, init);
+    });
+
+    for (const progress of [20, 30, 40]) {
+      job.progress = progress;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000 + POLL_INTERVAL_MS);
+      });
+      expect(result.current.job.progress).toBe(progress);
+      expect(result.current.pollError).toBeNull();
+    }
+
+    job.status = "COMPLETED";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000 + POLL_INTERVAL_MS);
+    });
+    expect(result.current.job.status).toBe("COMPLETED");
+    expect(maxConcurrent).toBe(1);
+    const polls = fetchMock.mock.calls.filter(isJobGet).length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(fetchMock.mock.calls.filter(isJobGet)).toHaveLength(polls);
   });
 
   it("aborts an in-flight poll on unmount", async () => {
@@ -502,6 +542,83 @@ describe("Generation: cancel", () => {
 
     expect(screen.getByText("Завершён")).toBeTruthy();
     expect(screen.queryByText("Выполняется")).toBeNull();
+  });
+
+  it("accepts polling responses started before and during a failed cancellation", async () => {
+    sessionStorage.setItem("generation-job:42", "job-1");
+    const fetchMock = stubBackend({ job: { status: "RUNNING", progress: 10 } });
+    const { result } = renderHook(() => useGenerationJob("42"));
+    await waitFor(() => expect(result.current.job?.progress).toBe(10));
+    const respond = fetchMock.getMockImplementation();
+    let resolvePoll;
+    let rejectCancel;
+    let cancellation;
+
+    fetchMock.mockImplementation((url, init) => {
+      if (isJobGet([url, init])) {
+        return new Promise((resolve) => { resolvePoll = resolve; });
+      }
+      if (isCancel([url, init])) {
+        return new Promise((_, reject) => { rejectCancel = reject; });
+      }
+      return respond(url, init);
+    });
+
+    const beginPoll = () => act(async () => {
+      await nextPoll();
+    });
+    const completePoll = (progress) => act(async () => {
+      resolvePoll(new Response(JSON.stringify({ id: "job-1", status: "RUNNING", progress })));
+    });
+
+    await beginPoll();
+    act(() => { cancellation = result.current.cancel(); });
+    await completePoll(20);
+    expect(result.current.job.progress).toBe(20);
+    expect(result.current.cancelling).toBe(true);
+
+    await beginPoll();
+    await completePoll(30);
+    expect(result.current.job.progress).toBe(30);
+
+    await beginPoll();
+    await act(async () => {
+      rejectCancel(new TypeError("Failed to fetch"));
+      await cancellation;
+    });
+    await completePoll(40);
+    expect(result.current.job.progress).toBe(40);
+    expect(result.current.cancelError.code).toBe("NETWORK_ERROR");
+    expect(result.current.cancelling).toBe(false);
+  });
+
+  it("does not replace a newer polling snapshot with an older accepted cancellation", async () => {
+    sessionStorage.setItem("generation-job:42", "job-1");
+    const job = { status: "RUNNING", progress: 10 };
+    const fetchMock = stubBackend({ job });
+    const { result } = renderHook(() => useGenerationJob("42"));
+    await waitFor(() => expect(result.current.job?.progress).toBe(10));
+    const respond = fetchMock.getMockImplementation();
+    let resolveCancel;
+    let cancellation;
+
+    fetchMock.mockImplementation((url, init) => isCancel([url, init])
+      ? new Promise((resolve) => { resolveCancel = resolve; })
+      : respond(url, init));
+
+    act(() => { cancellation = result.current.cancel(); });
+    job.progress = 50;
+    await act(async () => {
+      await nextPoll();
+    });
+    expect(result.current.job.progress).toBe(50);
+
+    await act(async () => {
+      resolveCancel(new Response(JSON.stringify({ id: "job-1", status: "RUNNING", progress: 20 }), { status: 202 }));
+      await cancellation;
+    });
+    expect(result.current.job.progress).toBe(50);
+    expect(result.current.cancelRequested).toBe(true);
   });
 
   it("shows a cancel error and lets the user try again", async () => {

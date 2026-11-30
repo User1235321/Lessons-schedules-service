@@ -7,7 +7,12 @@ import { chromium } from "playwright";
 
 const origin = "http://127.0.0.1:4173";
 const baseline = process.argv.includes("--baseline");
-const delays = [40, 600, 40, 600, 40, 600];
+const scenarios = [
+  { name: "variable", delays: [40, 600, 40, 600, 40, 600] },
+  { name: "sustained-slow", delays: [1000, 1000, 1000, 1000, 1000, 1000] },
+  { name: "wide-variation", delays: [40, 1100, 40, 1100, 40, 1100] },
+  { name: "failed-cancel", delays: [250, 250, 250, 250, 250, 250, 250, 250], cancelFailure: true }
+];
 const project = {
   id: "42",
   name: "Проверка прогресса",
@@ -86,8 +91,9 @@ async function waitForServer() {
   throw new Error("Vite did not start");
 }
 
-async function verifyProgress(page) {
+async function verifyProgress(page, { name, delays, cancelFailure }) {
   let polls = 0;
+  let cancelCalls = 0;
   await page.addInitScript(installMeasurements);
   await page.route((url) => url.pathname.startsWith("/api/"), async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -98,6 +104,11 @@ async function verifyProgress(page) {
     if (path === "/api/projects/42") return reply(project);
     if (path === "/api/projects/42/generation-jobs") {
       return reply({ job_id: "job-1", status: "QUEUED" }, 202);
+    }
+    if (path === "/api/generation-jobs/job-1/cancel") {
+      cancelCalls += 1;
+      await sleep(1000);
+      return reply({ code: "CANCEL_FAILED", message: "Отмена не выполнена", details: {} }, 500);
     }
     if (path === "/api/generation-jobs/job-1") {
       const index = polls++;
@@ -118,6 +129,12 @@ async function verifyProgress(page) {
 
   await page.goto(origin + "/projects/42/generation");
   await page.getByRole("button", { name: "Запустить расчёт" }).click();
+  if (cancelFailure) {
+    await page.waitForFunction(() => globalThis.generationMeasurements.polls.length >= 2);
+    await page.getByRole("button", { name: "Отменить расчёт" }).click();
+    await page.getByText("Отмена не выполнена", { exact: true }).waitFor();
+    assert.equal(cancelCalls, 1);
+  }
   await page.getByText("Расчёт завершён.", { exact: true }).waitFor({ timeout: 30000 });
   const countAtCompletion = polls;
   await page.waitForTimeout(2200);
@@ -142,7 +159,7 @@ async function verifyProgress(page) {
   });
 
   const maxInterval = Math.max(...dom.slice(1).map((entry, index) => entry.at - dom[index].at));
-  globalThis.console.log(JSON.stringify({ baseline, samples, maxIntervalMs: maxInterval }, null, 2));
+  globalThis.console.log(JSON.stringify({ baseline, scenario: name, samples, maxIntervalMs: maxInterval }, null, 2));
   if (!baseline) assert.ok(maxInterval <= 2000, `Maximum DOM update interval: ${maxInterval} ms`);
 }
 
@@ -152,14 +169,19 @@ let browser;
 try {
   await waitForServer();
   browser = await chromium.launch({ channel: "chrome", headless: true });
-  const page = await browser.newPage();
-  page.on("pageerror", (error) => globalThis.console.error(error));
-  try {
-    await verifyProgress(page);
-  } catch (error) {
-    globalThis.console.error("Page URL:", page.url());
-    globalThis.console.error("Page text:", await page.locator("body").innerText());
-    throw error;
+  for (const scenario of baseline ? scenarios.slice(0, 1) : scenarios) {
+    const page = await browser.newPage();
+    page.on("pageerror", (error) => globalThis.console.error(error));
+    try {
+      await verifyProgress(page, scenario);
+    } catch (error) {
+      globalThis.console.error("Scenario:", scenario.name);
+      globalThis.console.error("Page URL:", page.url());
+      globalThis.console.error("Page text:", await page.locator("body").innerText());
+      throw error;
+    } finally {
+      await page.close();
+    }
   }
 } finally {
   if (browser) await browser.close();

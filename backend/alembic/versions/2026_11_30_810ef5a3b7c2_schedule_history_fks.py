@@ -66,7 +66,7 @@ def upgrade() -> None:
     op.create_unique_constraint(
         "uq_schedule_entry_teachers_entry_id", _TEACHERS, ["entry_id", "historical_teacher_id"]
     )
-    op.drop_constraint("ck_schedule_entries_remote_has_no_room", _ENTRIES, type_="check")
+    op.drop_constraint(op.f("ck_schedule_entries_remote_has_no_room"), _ENTRIES, type_="check")
     op.create_check_constraint(
         op.f("ck_schedule_entries_remote_has_no_room"), _ENTRIES,
         "lesson_format <> 'REMOTE' OR (historical_room_id IS NULL AND room_name IS NULL)",
@@ -74,13 +74,13 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_constraint("ck_schedule_entries_remote_has_no_room", _ENTRIES, type_="check")
+    op.drop_constraint(op.f("ck_schedule_entries_remote_has_no_room"), _ENTRIES, type_="check")
     op.drop_constraint("uq_schedule_entry_teachers_entry_id", _TEACHERS, type_="unique")
     for table, resource, _ in _REFERENCES:
         column = f"{resource}_id"
         history = f"historical_{column}"
         op.drop_constraint(f"fk_{table}_{resource}", table, type_="foreignkey")
-        op.drop_constraint(f"ck_{table}_{resource}_matches_history", table, type_="check")
+        op.drop_constraint(op.f(f"ck_{table}_{resource}_matches_history"), table, type_="check")
         op.drop_index(f"ix_{table}_project_{resource}", table_name=table)
         op.execute(f"UPDATE {table} SET {column} = {history}")
         op.drop_column(table, history)

@@ -1,14 +1,18 @@
 from uuid import UUID
 
+import pytest
+
 from app.infrastructure.persistence.job_lock import PostgresJobExecutionLock
 from tests.api_calls import created, new_project, sign_in
 
 
+@pytest.mark.parametrize("delete_resources", [False, True])
 def test_worker_uses_queued_project_data_and_persists_scores_and_diagnostics(
     api,
     container,
     migrated_engine,
     redis_client,
+    delete_resources,
 ):
     client = api
     auth = sign_in(client)
@@ -50,8 +54,11 @@ def test_worker_uses_queued_project_data_and_persists_scores_and_diagnostics(
         {
             "full_name": "Иванов",
             "capabilities": [capability],
-            "availability": [{"week": "ANY", "day": "MONDAY", "start": "09:00", "end": "14:00"}],
-            "preferences": [{"week": "ODD", "day": "MONDAY", "start": "12:00", "end": "13:40"}],
+            "availability": [
+                {"week": week, "weekday": "MONDAY", "start_time": "09:00", "end_time": "14:00"}
+                for week in ("ODD", "EVEN")
+            ],
+            "preferences": [{"week": "ODD", "weekday": "MONDAY", "start_time": "12:00", "end_time": "13:40"}],
         },
     )
     with_teacher = queue()
@@ -65,6 +72,10 @@ def test_worker_uses_queued_project_data_and_persists_scores_and_diagnostics(
         ).status_code
         == 200
     )
+
+    if delete_resources:
+        assert client.delete(base + "/teachers/" + teacher["id"], headers=auth).status_code == 204
+        assert client.delete(base + "/workloads/" + workload["id"], headers=auth).status_code == 204
 
     for job_id in (no_teacher, with_teacher):
         with container.uow() as uow:
@@ -86,6 +97,7 @@ def test_worker_uses_queued_project_data_and_persists_scores_and_diagnostics(
     (entry,) = variant["entries"]
     assert entry["start_time"] == "12:00" and entry["week"] == "ODD"
     assert entry["teachers"] == [{"teacher_id": teacher["id"], "display_name": "Иванов"}]
+    assert entry["workload_id"] == workload["id"]
 
 
 def test_oversized_project_never_enters_queue(api, container):

@@ -11,7 +11,7 @@ const TEACHER = {
   id: "t1",
   full_name: "Иванов Иван Иванович",
   capabilities: [{ subject_id: "s1", lesson_type: "LECTURE" }],
-  availability: [{ week: "ANY", day: "MONDAY", start: "09:00", end: "13:00" }],
+  availability: [{ week: "ODD", weekday: "MONDAY", start_time: "09:00", end_time: "13:00" }, { week: "EVEN", weekday: "MONDAY", start_time: "09:00", end_time: "13:00" }],
   preferences: []
 };
 
@@ -37,7 +37,7 @@ describe("Teachers section", () => {
     const list = await table();
     expect(within(list).getByText("Иванов Иван Иванович")).toBeTruthy();
     expect(within(list).getByText("Математика (лекция)")).toBeTruthy();
-    expect(within(list).getByText("Пн 09:00–13:00")).toBeTruthy();
+    expect(within(list).getByText("Пн, нечётная 09:00–13:00; Пн, чётная 09:00–13:00")).toBeTruthy();
   });
 
   it("shows an empty state", async () => {
@@ -87,7 +87,7 @@ describe("Teachers section", () => {
     expect(JSON.parse(init.body)).toEqual({
       full_name: "Петров Пётр",
       capabilities: [{ subject_id: "s2", lesson_type: "LAB" }],
-      availability: [{ week: "ANY", day: "MONDAY", start: "09:00", end: "18:00" }],
+      availability: [{ week: "ODD", weekday: "MONDAY", start_time: "09:00", end_time: "18:00" }, { week: "EVEN", weekday: "MONDAY", start_time: "09:00", end_time: "18:00" }],
       preferences: []
     });
   });

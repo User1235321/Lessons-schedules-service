@@ -70,7 +70,7 @@ def test_subject_in_use_is_not_deleted(api: TestClient) -> None:
         {
             "full_name": "Петрова А. В.",
             "capabilities": [{"subject_id": math["id"], "lesson_type": "LECTURE"}],
-            "availability": [{"week": "ODD", "day": "MONDAY", "start": "09:00", "end": "13:00"}],
+            "availability": [{"week": "ODD", "weekday": "MONDAY", "start_time": "09:00", "end_time": "13:00"}],
         },
     )
 

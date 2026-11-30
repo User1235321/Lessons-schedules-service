@@ -1,9 +1,9 @@
 import re
 from datetime import time
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, Field, PlainSerializer, WithJsonSchema
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, WithJsonSchema
 
 from app.api.schemas.paths import inside
 from app.application.academic.groups import SubgroupInGroup
@@ -13,6 +13,7 @@ from app.domain.academic.group import StudentGroup
 from app.domain.academic.lesson_type import LessonType
 from app.domain.academic.subject import Subject
 from app.domain.academic.teacher import Teacher
+from app.domain.shared.errors import InvalidValue
 from app.domain.shared.ids import SubjectId
 from app.domain.shared.week import Week, Weekday, WeeklyInterval
 
@@ -71,21 +72,34 @@ class CapabilitySchema(BaseModel):
 
 
 class IntervalSchema(BaseModel):
-    week: Week
-    day: Weekday
-    start: HourMinute
-    end: HourMinute
+    model_config = ConfigDict(extra="forbid")
+
+    week: Literal["ODD", "EVEN"]
+    weekday: Weekday
+    start_time: HourMinute
+    end_time: HourMinute
+
+    def to_domain(self) -> WeeklyInterval:
+        try:
+            return WeeklyInterval(Week(self.week), self.weekday, self.start_time, self.end_time)
+        except InvalidValue as error:
+            raise InvalidValue(error.message, field="end_time") from error
 
     @classmethod
     def of(cls, interval: WeeklyInterval) -> "IntervalSchema":
-        return cls(week=interval.week, day=interval.day, start=interval.start, end=interval.end)
+        return cls(
+            week=interval.week.value,
+            weekday=interval.day,
+            start_time=interval.start,
+            end_time=interval.end,
+        )
 
 
-def _intervals(block: str, items: list[IntervalSchema]) -> tuple[WeeklyInterval, ...]:
+def intervals_to_domain(block: str, items: list[IntervalSchema]) -> tuple[WeeklyInterval, ...]:
     intervals = []
     for index, item in enumerate(items):
         with inside(f"{block}.{index}"):
-            intervals.append(WeeklyInterval(item.week, item.day, item.start, item.end))
+            intervals.append(item.to_domain())
     return tuple(intervals)
 
 
@@ -105,8 +119,8 @@ class TeacherRequest(BaseModel):
         return TeacherDraft(
             full_name=self.full_name,
             capabilities=_capabilities(self.capabilities),
-            availability=_intervals("availability", self.availability),
-            preferences=_intervals("preferences", self.preferences),
+            availability=intervals_to_domain("availability", self.availability),
+            preferences=intervals_to_domain("preferences", self.preferences),
         )
 
 
@@ -123,10 +137,10 @@ class TeacherUpdateRequest(BaseModel):
             full_name=self.full_name,
             capabilities=None if self.capabilities is None else _capabilities(self.capabilities),
             availability=(
-                None if self.availability is None else _intervals("availability", self.availability)
+                None if self.availability is None else intervals_to_domain("availability", self.availability)
             ),
             preferences=(
-                None if self.preferences is None else _intervals("preferences", self.preferences)
+                None if self.preferences is None else intervals_to_domain("preferences", self.preferences)
             ),
         )
 
@@ -157,7 +171,7 @@ class GroupRequest(BaseModel):
     availability: list[IntervalSchema] = Field(default_factory=list)
 
     def to_availability(self) -> tuple[WeeklyInterval, ...]:
-        return _intervals("availability", self.availability)
+        return intervals_to_domain("availability", self.availability)
 
 
 class GroupUpdateRequest(BaseModel):
@@ -166,7 +180,7 @@ class GroupUpdateRequest(BaseModel):
     availability: list[IntervalSchema] | None = None
 
     def to_availability(self) -> tuple[WeeklyInterval, ...] | None:
-        return None if self.availability is None else _intervals("availability", self.availability)
+        return None if self.availability is None else intervals_to_domain("availability", self.availability)
 
 
 class SubgroupItem(BaseModel):
@@ -211,7 +225,7 @@ class SubgroupRequest(BaseModel):
     availability: list[IntervalSchema] = Field(default_factory=list)
 
     def to_availability(self) -> tuple[WeeklyInterval, ...]:
-        return _intervals("availability", self.availability)
+        return intervals_to_domain("availability", self.availability)
 
 
 class SubgroupUpdateRequest(BaseModel):
@@ -222,7 +236,7 @@ class SubgroupUpdateRequest(BaseModel):
     availability: list[IntervalSchema] | None = None
 
     def to_availability(self) -> tuple[WeeklyInterval, ...] | None:
-        return None if self.availability is None else _intervals("availability", self.availability)
+        return None if self.availability is None else intervals_to_domain("availability", self.availability)
 
 
 class SubgroupResponse(BaseModel):

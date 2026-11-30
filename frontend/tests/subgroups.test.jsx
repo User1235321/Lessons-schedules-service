@@ -155,7 +155,7 @@ describe("Subgroups dialog", () => {
     await waitFor(() => expect(within(dialog).getByRole("button", { name: "Добавить подгруппу" })).toBeTruthy());
     const [, init] = fetchMock.mock.calls.find(isSubgroupWrite);
     expect(JSON.parse(init.body).availability).toEqual([
-      { week: "ANY", day: "TUESDAY", start: "09:00", end: "18:00" }
+      { week: "ODD", weekday: "TUESDAY", start_time: "09:00", end_time: "18:00" }, { week: "EVEN", weekday: "TUESDAY", start_time: "09:00", end_time: "18:00" }
     ]);
 
     await user.click(within(dialog).getByRole("button", { name: "Изменить подгруппу: ИВТ-21/1" }));

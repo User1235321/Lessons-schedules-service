@@ -3,7 +3,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.schemas.academic import HourMinute
+from app.api.schemas.academic import IntervalSchema, intervals_to_domain
 from app.application.academic.rooms import RoomChanges, RoomDraft
 from app.application.academic.streams import StreamChanges, StreamDraft
 from app.application.academic.workloads import WorkloadDraft
@@ -14,35 +14,11 @@ from app.domain.academic.stream import Stream
 from app.domain.academic.workload import LessonFormat, TargetType, Workload, WorkloadTarget
 from app.domain.shared.errors import InvalidValue
 from app.domain.shared.ids import GroupId, SubjectId
-from app.domain.shared.week import Week, Weekday, WeeklyInterval
+from app.domain.shared.week import WeeklyInterval
 
 
 class ResourceSchema(BaseModel):
     model_config = ConfigDict(extra="forbid")
-
-
-class AvailabilityInterval(ResourceSchema):
-    week: Week
-    weekday: Weekday
-    start_time: HourMinute
-    end_time: HourMinute
-
-    def to_domain(self, index: int) -> WeeklyInterval:
-        if self.end_time <= self.start_time:
-            raise InvalidValue(
-                "Окончание должно быть позже начала",
-                field=f"availability.{index}.end_time",
-            )
-        return WeeklyInterval(self.week, self.weekday, self.start_time, self.end_time)
-
-    @classmethod
-    def of(cls, interval: WeeklyInterval) -> "AvailabilityInterval":
-        return cls(
-            week=interval.week,
-            weekday=interval.day,
-            start_time=interval.start,
-            end_time=interval.end,
-        )
 
 
 class RoomCapability(ResourceSchema):
@@ -57,8 +33,8 @@ class RoomCapability(ResourceSchema):
         return cls(subject_id=capability.subject_id, lesson_type=capability.lesson_type)
 
 
-def _availability(items: list[AvailabilityInterval]) -> tuple[WeeklyInterval, ...]:
-    return tuple(item.to_domain(index) for index, item in enumerate(items))
+def _availability(items: list[IntervalSchema]) -> tuple[WeeklyInterval, ...]:
+    return intervals_to_domain("availability", items)
 
 
 def _capabilities(items: list[RoomCapability]) -> tuple[Capability, ...]:
@@ -69,7 +45,7 @@ class RoomRequest(ResourceSchema):
     name: str
     capacity: int
     room_type: RoomType
-    availability: list[AvailabilityInterval]
+    availability: list[IntervalSchema]
     capabilities: list[RoomCapability] = Field(default_factory=list)
 
     def to_draft(self) -> RoomDraft:
@@ -86,7 +62,7 @@ class RoomUpdateRequest(ResourceSchema):
     name: str | None = None
     capacity: int | None = None
     room_type: RoomType | None = None
-    availability: list[AvailabilityInterval] | None = None
+    availability: list[IntervalSchema] | None = None
     capabilities: list[RoomCapability] | None = None
 
     def to_changes(self) -> RoomChanges:
@@ -104,7 +80,7 @@ class RoomResponse(ResourceSchema):
     name: str
     capacity: int
     room_type: RoomType
-    availability: list[AvailabilityInterval]
+    availability: list[IntervalSchema]
     capabilities: list[RoomCapability]
 
     @classmethod
@@ -114,7 +90,7 @@ class RoomResponse(ResourceSchema):
             name=room.name,
             capacity=room.capacity,
             room_type=room.type,
-            availability=[AvailabilityInterval.of(item) for item in room.availability],
+            availability=[IntervalSchema.of(item) for item in room.availability],
             capabilities=[RoomCapability.of(item) for item in room.capabilities],
         )
 

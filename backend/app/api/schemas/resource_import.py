@@ -23,6 +23,35 @@ SCHEMAS = {
 }
 
 _NESTED = {"capabilities", "availability", "preferences", "group_ids", "scope", "parameters"}
+_INTERVAL_FIELDS = {"day": "weekday", "start": "start_time", "end": "end_time"}
+
+
+def _legacy_intervals(items: list) -> list:
+    normalized = []
+    for item in items:
+        if not isinstance(item, dict):
+            normalized.append(item)
+            continue
+        interval = dict(item)
+        if _INTERVAL_FIELDS.keys() <= interval.keys() and not (
+            set(_INTERVAL_FIELDS.values()) & interval.keys()
+        ):
+            for old, new in _INTERVAL_FIELDS.items():
+                interval[new] = interval.pop(old)
+        if interval.get("week") == "ANY":
+            normalized.extend(dict(interval, week=week) for week in ("ODD", "EVEN"))
+        else:
+            normalized.append(interval)
+    return normalized
+
+
+def _normalize_resource_intervals(data: dict) -> dict:
+    return {
+        key: _legacy_intervals(value)
+        if key in ("availability", "preferences") and isinstance(value, list)
+        else value
+        for key, value in data.items()
+    }
 
 
 def resource_change(resource: str, data: dict, existing_id: UUID | None) -> ResourceChange:
@@ -34,7 +63,7 @@ def resource_change(resource: str, data: dict, existing_id: UUID | None) -> Reso
     if not data:
         raise InvalidValue("Нет выбранных полей", field="mapping")
     check_nesting(data, "row")
-    body = schema.model_validate(data)
+    body = schema.model_validate(_normalize_resource_intervals(data))
     check_storage_values(body.model_dump(exclude_unset=True))
     if resource == "subjects":
         args = (body.name,)

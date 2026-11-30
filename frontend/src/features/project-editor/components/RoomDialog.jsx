@@ -8,8 +8,8 @@ import {
   roomTypeHasCapabilities,
   validateCapabilities,
   validateIntervals,
-  roomIntervalToForm,
-  roomIntervalToApi
+  intervalToForm,
+  intervalsToApi
 } from "../intervals.js";
 import { useResourceForm } from "../useResourceForm.js";
 import { MAX_NAME_LENGTH, validateName, validatePositiveInteger } from "../validation.js";
@@ -26,7 +26,7 @@ export default function RoomDialog({ open, item, projectId, subjects, onClose, o
       name: item?.name ?? "",
       capacity: String(item?.capacity ?? ""),
       type: item?.room_type ?? ROOM_TYPES[0].value,
-      availability: (item?.availability ?? []).map(roomIntervalToForm),
+      availability: (item?.availability ?? []).map(intervalToForm),
       capabilities: copy(item?.capabilities ?? [])
     },
     validate: (values) => {
@@ -46,7 +46,7 @@ export default function RoomDialog({ open, item, projectId, subjects, onClose, o
         name: values.name.trim(),
         capacity: Number(values.capacity),
         room_type: values.type,
-        availability: values.availability.map(roomIntervalToApi),
+        availability: intervalsToApi(values.availability),
         capabilities: roomTypeHasCapabilities(values.type) ? values.capabilities : []
       };
       onSaved(item ? await api.update(item.id, body) : await api.create(body));

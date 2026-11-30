@@ -1,5 +1,5 @@
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import time
 from enum import StrEnum
 
@@ -55,9 +55,14 @@ def ordered_intervals(intervals: Iterable[WeeklyInterval]) -> tuple[WeeklyInterv
 
     Пересекающиеся промежутки остаются как есть: это не ошибка ввода (F_Valid_3).
     """
+    expanded = {
+        replace(interval, week=week)
+        for interval in intervals
+        for week in ((Week.ODD, Week.EVEN) if interval.week is Week.ANY else (interval.week,))
+    }
     return tuple(
         sorted(
-            set(intervals),
+            expanded,
             key=lambda interval: (
                 _WEEK_ORDER[interval.week],
                 _DAY_ORDER[interval.day],

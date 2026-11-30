@@ -4,7 +4,7 @@ import ErrorState from "../../../components/ErrorState.jsx";
 import LoadingState from "../../../components/LoadingState.jsx";
 import ResourceSection from "../components/ResourceSection.jsx";
 import TeacherDialog from "../components/TeacherDialog.jsx";
-import { formatInterval, lessonTypeLabel } from "../intervals.js";
+import { formatApiInterval, lessonTypeLabel } from "../intervals.js";
 import { useSubjects } from "../useSubjects.js";
 
 export default function TeachersPage() {
@@ -39,7 +39,7 @@ export default function TeachersPage() {
         },
         {
           label: "Доступность",
-          render: (teacher) => teacher.availability.map(formatInterval).join("; ")
+          render: (teacher) => teacher.availability.map(formatApiInterval).join("; ")
         }
       ]}
       itemLabel={(teacher) => teacher.full_name}

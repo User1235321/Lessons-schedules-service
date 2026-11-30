@@ -182,3 +182,9 @@ def test_subgroup_is_changed_and_removed_by_id() -> None:
     assert group.subgroups == (Subgroup(id=first.id, name="301-1а", student_count=10),)
     with pytest.raises(NotFound):
         group.remove_subgroup(second.id)
+
+
+def test_any_interval_expands_into_both_weeks_without_duplicates() -> None:
+    odd = interval(Week.ODD)
+    even = interval(Week.EVEN)
+    assert ordered_intervals((interval(Week.ANY), odd, even)) == (odd, even)

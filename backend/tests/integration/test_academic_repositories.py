@@ -312,7 +312,7 @@ def test_saving_teacher_replaces_parts(uow: SqlUnitOfWork, db_connection: Connec
     with uow:
         assert uow.teachers.get(project, teacher.id) == stored
     assert count(db_connection, TeacherCapabilityRow) == 1
-    assert count(db_connection, TeacherAvailabilityRow) == 1
+    assert count(db_connection, TeacherAvailabilityRow) == 2
 
 
 def test_teacher_cannot_use_subject_of_another_project(uow: SqlUnitOfWork) -> None:
@@ -806,14 +806,17 @@ def test_group_availability_persists_and_reaches_schedule_snapshot(
         loaded = uow.groups.get(project.id, group.id)
         assert loaded is not None
         assert loaded.availability == (MONDAY_MORNING,)
-        assert loaded.subgroups[0].availability == (ANY_TUESDAY,)
+        assert loaded.subgroups[0].availability == (
+            WeeklyInterval(Week.ODD, Weekday.TUESDAY, time(10), time(15)),
+            WeeklyInterval(Week.EVEN, Weekday.TUESDAY, time(10), time(15)),
+        )
         problem = load_validation_data(uow, project)
         assert problem.groups[0].availability[0].start == time(9)
         assert problem.groups[0].availability[0].end == time(13)
         assert problem.subgroups[0].availability[0].day == Weekday.TUESDAY
 
     assert count(db_connection, GroupAvailabilityRow) == 1
-    assert count(db_connection, SubgroupAvailabilityRow) == 1
+    assert count(db_connection, SubgroupAvailabilityRow) == 2
 
     with uow:
         changed = uow.groups.get_for_update(project.id, group.id)

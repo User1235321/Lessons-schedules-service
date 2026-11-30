@@ -17,7 +17,7 @@ import {
 import ConfirmDialog from "../../../components/ConfirmDialog.jsx";
 import { resourceApi } from "../api.js";
 import { toFormErrors } from "../formErrors.js";
-import { validateIntervals } from "../intervals.js";
+import { intervalToForm, intervalsToApi, validateIntervals } from "../intervals.js";
 import { MAX_NAME_LENGTH, validateName, validateStudentCount } from "../validation.js";
 import IntervalsField from "./IntervalsField.jsx";
 
@@ -55,7 +55,7 @@ export default function SubgroupsDialog({ open, item: group, projectId, onClose,
     setValues({
       name: subgroup.name,
       student_count: String(subgroup.student_count),
-      availability: (subgroup.availability ?? []).map((interval) => ({ ...interval }))
+      availability: (subgroup.availability ?? []).map(intervalToForm)
     });
     setErrors({});
     setFormError(null);
@@ -89,7 +89,7 @@ export default function SubgroupsDialog({ open, item: group, projectId, onClose,
     const body = {
       name: values.name.trim(),
       student_count: Number(values.student_count),
-      availability: values.availability
+      availability: intervalsToApi(values.availability)
     };
     setBusy(true);
     try {

@@ -41,11 +41,15 @@ export const TARGET_TYPES = [
   { value: "STREAM", label: "Поток" }
 ];
 
-export const roomIntervalToForm = ({ week, weekday, start_time: start, end_time: end }) =>
+export const intervalToForm = ({ week, weekday, start_time: start, end_time: end }) =>
   ({ week, day: weekday, start, end });
 
-export const roomIntervalToApi = ({ week, day, start, end }) =>
-  ({ week, weekday: day, start_time: start, end_time: end });
+export const intervalsToApi = (intervals) =>
+  intervals.flatMap(({ week, day, start, end }) =>
+    (week === "ANY" ? ["ODD", "EVEN"] : [week]).map((cycleWeek) =>
+      ({ week: cycleWeek, weekday: day, start_time: start, end_time: end })
+    )
+  );
 
 const labelOf = (options, value) => options.find((option) => option.value === value)?.label ?? value;
 
@@ -61,7 +65,7 @@ export function formatInterval({ week, day, start, end }) {
   return `${dayLabel}${weekLabel} ${start}–${end}`;
 }
 
-export const formatRoomInterval = (interval) => formatInterval(roomIntervalToForm(interval));
+export const formatApiInterval = (interval) => formatInterval(intervalToForm(interval));
 
 export function validateIntervals(intervals, { required }) {
   if (required && intervals.length === 0) {

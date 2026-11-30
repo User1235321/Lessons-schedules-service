@@ -8,7 +8,7 @@ from tests.api_calls import created, new_project, sign_in
 
 
 def interval(week: str = "ODD", day: str = "MONDAY", start: str = "09:00", end: str = "18:00"):
-    return {"week": week, "day": day, "start": start, "end": end}
+    return {"week": week, "weekday": day, "start_time": start, "end_time": end}
 
 
 @pytest.fixture
@@ -40,7 +40,7 @@ def teacher_body(subject_id: str, **overrides: Any) -> dict[str, Any]:
             interval("EVEN", "MONDAY"),
             interval("EVEN", "TUESDAY"),
         ],
-        "preferences": [interval("ANY", "MONDAY", "10:00", "15:00")],
+        "preferences": [interval(week, "MONDAY", "10:00", "15:00") for week in ("ODD", "EVEN")],
     }
     return body | overrides
 
@@ -79,9 +79,9 @@ def test_preferences_are_optional_and_repeats_collapse(
         ({"availability": []}, "availability"),
         (
             {"availability": [interval(), interval(start="12:00", end="12:00")]},
-            "availability.1.end",
+            "availability.1.end_time",
         ),
-        ({"preferences": [interval(start="15:00", end="10:00")]}, "preferences.0.end"),
+        ({"preferences": [interval(start="15:00", end="10:00")]}, "preferences.0.end_time"),
     ],
 )
 def test_invalid_teacher_names_the_field(
@@ -110,7 +110,7 @@ def test_time_must_be_hours_and_minutes(
     response = api.post(f"/projects/{project}/teachers", json=body, headers=user)
 
     assert response.status_code == 422
-    assert response.json()["details"]["fields"][0]["field"] == "availability.0.start"
+    assert response.json()["details"]["fields"][0]["field"] == "availability.0.start_time"
 
 
 def test_capability_subject_must_be_in_project(
@@ -141,12 +141,12 @@ def test_patch_replaces_only_sent_sets(
     path = f"/projects/{project}/teachers/{teacher['id']}"
 
     response = api.patch(
-        path, json={"availability": [interval("ANY", "FRIDAY")], "preferences": []}, headers=user
+        path, json={"availability": [interval("ODD", "FRIDAY"), interval("EVEN", "FRIDAY")], "preferences": []}, headers=user
     )
 
     assert response.status_code == 200
     assert response.json() == teacher | {
-        "availability": [interval("ANY", "FRIDAY")],
+        "availability": [interval("ODD", "FRIDAY"), interval("EVEN", "FRIDAY")],
         "preferences": [],
     }
     assert api.patch(path, json={}, headers=user).json() == response.json()
@@ -177,3 +177,23 @@ def test_teacher_of_another_project_looks_missing(
         assert response.status_code == 404
     missing = api.get(f"/projects/{project}/teachers/{uuid4()}", headers=user)
     assert missing.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("item", "field"),
+    [
+        (interval("ANY"), "availability.0.week"),
+        (interval() | {"unexpected": True}, "availability.0.unexpected"),
+    ],
+)
+def test_interval_rejects_noncanonical_values(
+    api: TestClient, user: dict[str, str], project: str, physics: str, item: dict, field: str
+) -> None:
+    response = api.post(
+        f"/projects/{project}/teachers",
+        json=teacher_body(physics, availability=[item]),
+        headers=user,
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == "VALIDATION_ERROR"
+    assert field in {item["field"] for item in response.json()["details"]["fields"]}

@@ -3,7 +3,7 @@ import { Link as RouterLink } from "react-router";
 
 import { paths } from "../../../app/paths.js";
 import { resourceApi } from "../api.js";
-import { validateCapabilities, validateIntervals } from "../intervals.js";
+import { intervalToForm, intervalsToApi, validateCapabilities, validateIntervals } from "../intervals.js";
 import { useResourceForm } from "../useResourceForm.js";
 import { MAX_NAME_LENGTH, validateName } from "../validation.js";
 import CapabilitiesField from "./CapabilitiesField.jsx";
@@ -18,8 +18,8 @@ export default function TeacherDialog({ open, item, projectId, subjects, onClose
     initialValues: {
       full_name: item?.full_name ?? "",
       capabilities: copy(item?.capabilities ?? []),
-      availability: copy(item?.availability ?? []),
-      preferences: copy(item?.preferences ?? [])
+      availability: (item?.availability ?? []).map(intervalToForm),
+      preferences: (item?.preferences ?? []).map(intervalToForm)
     },
     validate: (values) => {
       const errors = {
@@ -32,7 +32,12 @@ export default function TeacherDialog({ open, item, projectId, subjects, onClose
     },
     onSubmit: async (values) => {
       const api = resourceApi(projectId, "teachers");
-      const body = { ...values, full_name: values.full_name.trim() };
+      const body = {
+        ...values,
+        full_name: values.full_name.trim(),
+        availability: intervalsToApi(values.availability),
+        preferences: intervalsToApi(values.preferences)
+      };
       onSaved(item ? await api.update(item.id, body) : await api.create(body));
     }
   });

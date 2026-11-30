@@ -14,7 +14,12 @@ from app.api.schemas.resource_import import SCHEMAS, resource_rows
 from app.api.schemas.schedule_import import ImportedEntry, ScheduleImportResponse, parse_schedule
 from app.api.schemas.table_rows import table_columns
 from app.application.import_export.files import CONTENT_TYPES, Upload
-from app.domain.files import MAX_UPLOAD_BYTES, FileTooLarge, UnsupportedFileFormat
+from app.domain.files import (
+    MAX_PROJECT_ARCHIVE_BYTES,
+    MAX_UPLOAD_BYTES,
+    FileTooLarge,
+    UnsupportedFileFormat,
+)
 from app.domain.shared.errors import InvalidValue
 from app.domain.shared.ids import ProjectId
 
@@ -42,7 +47,10 @@ def read_project_archive(file: UploadFile) -> tuple[str, str, bytes]:
     name = file.filename or ""
     if PurePath(name).suffix.lower() != ".json":
         raise UnsupportedFileFormat("Для переноса проекта нужен JSON")
-    return name, "json", file.file.read()
+    content = file.file.read(MAX_PROJECT_ARCHIVE_BYTES + 1)
+    if len(content) > MAX_PROJECT_ARCHIVE_BYTES:
+        raise FileTooLarge("Размер архива проекта превышает 64 МиБ")
+    return name, "json", content
 
 
 @router.post("/projects/{project_id}/imports/preview")

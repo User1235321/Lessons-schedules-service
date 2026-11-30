@@ -21,6 +21,7 @@ from app.api.schemas.transfer_values import check_nesting, check_storage_values
 from app.application.import_export.projects import ArchivedResource, ProjectContents, ProjectRestore
 from app.application.import_export.resources import OPERATIONS
 from app.application.shared.ports import IdGenerator
+from app.domain.files import validate_archive_history
 from app.domain.scheduling.job import JobStatus
 from app.domain.scheduling.schedule import CriterionScore, Schedule, ScheduleSource
 from app.domain.shared.errors import InvalidValue
@@ -226,6 +227,7 @@ def prepare_project(
     try:
         document, graph = decode_archive_document(content)
         archive = Archive.model_validate(document)
+        validate_archive_history(file.size_bytes for file in archive.files)
         if archive.version == 2 and not {"jobs", "files"} <= archive.model_fields_set:
             raise InvalidValue("В архиве отсутствует история проекта", field="file")
         if archive.version == 1 and (archive.jobs or archive.files):

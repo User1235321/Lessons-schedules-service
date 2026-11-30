@@ -25,7 +25,8 @@ export function fileError(file, mode) {
   if (!file || !(mode === "PROJECT" ? /\.json$/i : /\.(xlsx|ods|csv|json)$/i).test(file.name)) {
     return mode === "PROJECT" ? "Выберите архив JSON." : "Выберите файл XLSX, ODS, CSV или JSON.";
   }
-  if (mode !== "PROJECT" && file.size > 16 * 1024 * 1024) return "Размер файла превышает 16 МиБ.";
+  const limit = mode === "PROJECT" ? 64 : 16;
+  if (file.size > limit * 1024 * 1024) return `Размер файла превышает ${limit} МиБ.`;
   return null;
 }
 

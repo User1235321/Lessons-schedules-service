@@ -120,6 +120,8 @@ describe("Импорт ресурсов и восстановление", () => 
     expect(fileError(largeFile, "PROJECT")).toBeNull();
     expect(fileError(largeFile, "SCHEDULE")).toBeTruthy();
     expect(fileError(largeFile, "RESOURCE")).toBeTruthy();
+    expect(fileError({ name: "a.json", size: 64 * 1024 ** 2 }, "PROJECT")).toBeNull();
+    expect(fileError({ name: "a.json", size: 64 * 1024 ** 2 + 1 }, "PROJECT")).toBeTruthy();
   });
 });
 

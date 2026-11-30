@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from hashlib import sha256
 from io import BytesIO
 
+from app.domain.files import MAX_PROJECT_ARCHIVE_BYTES
 from app.domain.shared.errors import InvalidValue
 
 _CANONICAL_ENCODER = json.JSONEncoder(
@@ -47,13 +48,21 @@ class ArchiveGraph:
         self.objects: dict[str, dict] = {}
         self._node_sizes: dict[str, int] = {}
         self._content_sizes: dict[str, int] = {}
+        self._serialized_size = len(canonical_json({"objects": {}, "root": "0" * 64, "version": 3}))
 
     def add(self, node: dict) -> str:
         key, size = _node_fingerprint(node)
-        if key not in self.objects:
-            self.objects[key] = node
-            self._node_sizes[key] = size
+        self._store_node(key, node, size)
         return key
+
+    def _store_node(self, key: str, node: dict, size: int) -> None:
+        if key in self.objects:
+            return
+        total = self._serialized_size + len(key) + 3 + size + bool(self.objects)
+        _check_archive_size(total)
+        self.objects[key] = node
+        self._node_sizes[key] = size
+        self._serialized_size = total
 
     def include(self, content: bytes, *, json_file: bool) -> str:
         if json_file:
@@ -63,6 +72,7 @@ class ArchiveGraph:
                 for node in graph.objects.values():
                     self.add(node)
                 return root
+        _check_archive_size(4 * ((len(content) + 2) // 3))
         return self.add({"type": "blob", "content": b64encode(content).decode("ascii")})
 
     @staticmethod
@@ -95,8 +105,7 @@ class ArchiveGraph:
                 raise _invalid("Некорректное содержимое объекта архива") from None
             if key != actual:
                 raise _invalid("Контрольная сумма объекта не совпадает")
-            graph._node_sizes[key] = size
-        graph.objects = objects
+            graph._store_node(key, node, size)
         graph._node(root, "manifest")
         if graph.reachable(root) != set(objects):
             raise _invalid("Архив содержит несвязанные объекты")
@@ -179,6 +188,7 @@ class ArchiveGraph:
     def serialize(self, root: str) -> bytes:
         with BytesIO() as output:
             for chunk in self.iter_serialized(root):
+                _check_archive_size(output.tell() + len(chunk))
                 output.write(chunk)
             return output.getvalue()
 
@@ -221,7 +231,13 @@ class ArchiveGraph:
         return dict(state, files=files)
 
 
+def _check_archive_size(size: int) -> None:
+    if size > MAX_PROJECT_ARCHIVE_BYTES:
+        raise _invalid("Размер архива проекта превышает 64 МиБ")
+
+
 def decode_archive_document(content: bytes) -> tuple[dict, ArchiveGraph | None]:
+    _check_archive_size(len(content))
     try:
         document = json.loads(content)
     except (ValueError, RecursionError):

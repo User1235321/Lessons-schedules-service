@@ -1,8 +1,10 @@
 import json
 import re
+from http.client import HTTPConnection
 from http.cookies import SimpleCookie
 from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
@@ -170,9 +172,26 @@ def download_file(file_id, token):
         return response.read()
 
 
+def verify_import_request_budget(base, token):
+    origin = urlsplit(ORIGIN)
+    connection = HTTPConnection(origin.hostname, origin.port, timeout=10)
+    try:
+        connection.putrequest("POST", base + "/imports")
+        connection.putheader("Authorization", f"Bearer {token}")
+        connection.putheader("Content-Type", "multipart/form-data; boundary=budget")
+        connection.putheader("Content-Length", str(68 * 1024**2 + 1))
+        connection.endheaders()
+        response = connection.getresponse()
+        assert response.status == 413
+        response.close()
+    finally:
+        connection.close()
+
+
 def verify_large_project_archive(token):
     source = empty_project(token)
     base = f"/api/projects/{source['id']}"
+    verify_import_request_budget(base, token)
     originals = {}
     for index, size in enumerate((13, 5)):
         entry = {

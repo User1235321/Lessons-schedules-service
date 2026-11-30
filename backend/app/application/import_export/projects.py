@@ -24,7 +24,7 @@ from app.domain.academic.stream import Stream
 from app.domain.academic.subject import Subject
 from app.domain.academic.teacher import Teacher
 from app.domain.academic.workload import Workload
-from app.domain.files import StoredFile, StoredFileCategory
+from app.domain.files import StoredFile, StoredFileCategory, validate_archive_history
 from app.domain.projects.project import Project
 from app.domain.scheduling.constraints import ExtraConstraintSnapshot
 from app.domain.scheduling.job import Job
@@ -89,6 +89,7 @@ class ProjectContents:
 
     @staticmethod
     def _read_files(files: list[StoredFile], storage: ObjectStorage) -> Iterable[ArchivedFile]:
+        validate_archive_history(file.size_bytes for file in files)
         for file in files:
             content = storage.get(ObjectKey(file.object_key))
             if content is None or len(content) != file.size_bytes:

@@ -7,7 +7,6 @@ from io import BytesIO
 
 from app.domain.shared.errors import InvalidValue
 
-
 _CANONICAL_ENCODER = json.JSONEncoder(
     ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
 )

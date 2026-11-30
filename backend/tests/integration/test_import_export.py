@@ -916,6 +916,7 @@ def test_archive_object_checksum_failure_preserves_original(api, objects):
     assert result["imported_count"] == 0 and result["errors"][0]["field"] == "file"
     assert api.get("/files/" + result["file"]["id"], headers=owner).content == corrupt
 
+
 @pytest.mark.parametrize("sizes", [(13,), (13, 5)])
 def test_large_project_archives_restore_original_bytes_and_links(api, objects, sizes):
     owner = sign_in(api)

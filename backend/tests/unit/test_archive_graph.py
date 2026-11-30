@@ -71,6 +71,7 @@ def test_archive_graph_detects_cycles_without_recursive_traversal():
     with pytest.raises(InvalidValue, match="Циклическая ссылка"):
         graph.reachable("a")
 
+
 def test_archive_serialization_preserves_canonical_bytes_across_chunks():
     graph = ArchiveGraph()
     state = graph.add({"type": "state", "data": {"version": 2, "name": 'Ёж "\\\n'}})

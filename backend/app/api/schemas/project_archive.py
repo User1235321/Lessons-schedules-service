@@ -13,16 +13,20 @@ from app.api.schemas.archive_history import (
     validate_scores,
 )
 from app.api.schemas.constraints import ConstraintResponse, CriterionSchema
-from app.api.schemas.jobs import ScheduleResponse
 from app.api.schemas.projects import CreateProjectRequest, ProjectResponse
 from app.api.schemas.resource_import import resource_change
+from app.api.schemas.schedule_export import portable_schedule
 from app.api.schemas.schedule_import import ImportedEntry
 from app.api.schemas.transfer_values import check_nesting, check_storage_values
-from app.application.import_export.projects import ArchivedResource, ProjectContents, ProjectRestore
+from app.application.import_export.projects import (
+    ArchivedResource,
+    ProjectContents,
+    ProjectRestore,
+    validate_job_results,
+)
 from app.application.import_export.resources import OPERATIONS
 from app.application.shared.ports import IdGenerator
 from app.domain.files import validate_archive_history
-from app.domain.scheduling.job import JobStatus
 from app.domain.scheduling.schedule import CriterionScore, Schedule, ScheduleSource
 from app.domain.shared.errors import InvalidValue
 from app.domain.shared.ids import JobId, ProjectId, ScheduleEntryId, ScheduleId, UserId
@@ -68,7 +72,8 @@ def encode_project(contents: ProjectContents) -> bytes:
         groups.append(row)
     schedules = []
     for schedule in contents.schedules:
-        data = ScheduleResponse.of(schedule).model_dump(mode="json", exclude={"project_id"})
+        data = portable_schedule(schedule)
+        del data["project_id"]
         schedules.append(dict(data, created_at=schedule.created_at.isoformat()))
     document = {
         "version": 2,
@@ -287,17 +292,7 @@ def prepare_project(
                     else tuple(CriterionScore(k, v) for k, v in scores.items()),
                 )
             )
-        jobs_by_id = {record.job.id: record.job for record in jobs}
-        variants = set()
-        for schedule in schedules:
-            if schedule.job_id is None:
-                continue
-            if jobs_by_id[schedule.job_id].status is not JobStatus.COMPLETED:
-                raise InvalidValue("Расписание связано с незавершённым заданием", field="job_id")
-            variant = (schedule.job_id, schedule.result_index)
-            if variant in variants:
-                raise InvalidValue("Повторяющийся вариант задания", field="result_index")
-            variants.add(variant)
+        validate_job_results((record.job for record in jobs), schedules)
         files = [
             restore_file(record, mapping, destination, user, graph) for record in archive.files
         ]

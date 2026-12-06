@@ -1,6 +1,7 @@
 from collections import defaultdict
 from dataclasses import replace
 from datetime import UTC, datetime
+from itertools import islice
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -256,12 +257,23 @@ def _candidate_diagnostics(
                         (workload_id,),
                         (week_constraint,) + restricting_ids(requirement, week),
                     ))
-        elif next(iter_placements(requirement, problem.settings, control), None) is None:
-            errors.append(SolverDiagnostic(
-                "Для учебной нагрузки отсутствуют допустимые размещения",
-                (workload_id,),
-                restricting_ids(requirement),
-            ))
+        else:
+            needed = requirement.workload.occurrences_per_cycle
+            placements = iter_placements(requirement, problem.settings, control)
+            available = sum(1 for _ in islice(placements, needed))
+            if available < needed:
+                message = (
+                    "Нет общего допустимого времени для участников и ресурсов занятия"
+                    if not available
+                    else f"Для {needed} проведений доступно только {available} различных размещений"
+                )
+                errors.append(
+                    SolverDiagnostic(
+                        message,
+                        (workload_id,),
+                        restricting_ids(requirement) if not available else (),
+                    )
+                )
     return tuple(errors)
 
 
@@ -299,7 +311,7 @@ class FeasibleScheduleSolver:
             return SolverResult(SolverStatus.INFEASIBLE, diagnostics=rule_diagnostics)
 
         variants: list[ScheduleVariant] = []
-        rejections = SearchRejections() if problem.constraints else None
+        rejections = SearchRejections()
         try:
             scorer = PlacementScorer(problem, requirements)
             scorer.prepare_bounds(requirements, control)
@@ -322,13 +334,13 @@ class FeasibleScheduleSolver:
             diagnosed = (
                 diagnose_incompatible_pairs(problem, requirements, control)
                 if problem.constraints
-                else ()
+                else _candidate_diagnostics(problem, requirements, control)
             )
             check_cancelled(control)
         except SearchCancelled:
             return SolverResult(SolverStatus.CANCELLED)
 
-        if not diagnosed and rejections is not None:
+        if not diagnosed:
             observed = rejections.diagnostic()
             if observed is not None:
                 diagnosed = (observed,)

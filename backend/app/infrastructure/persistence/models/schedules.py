@@ -82,11 +82,6 @@ class ScheduleEntryRow(Base):
         CheckConstraint("end_time > start_time", name="interval_positive"),
         CheckConstraint("lesson_format IN ('ONSITE', 'REMOTE')", name="lesson_format_known"),
         CheckConstraint("lesson_type IN ('LECTURE', 'PRACTICE', 'LAB')", name="lesson_type_known"),
-        CheckConstraint(
-            "lesson_format <> 'REMOTE' OR "
-            "(historical_room_id IS NULL AND room_name IS NULL)",
-            name="remote_has_no_room",
-        ),
         UniqueConstraint("schedule_id", "position"),
     )
 
@@ -107,6 +102,8 @@ class ScheduleEntryRow(Base):
     room_id: Mapped[UUID | None]
     historical_room_id: Mapped[UUID | None]
     room_name: Mapped[str | None]
+    room_assignment_known: Mapped[bool] = mapped_column(server_default="false")
+    teacher_assignments_known: Mapped[bool] = mapped_column(server_default="false")
 
 
 class ScheduleEntryTeacherRow(Base):

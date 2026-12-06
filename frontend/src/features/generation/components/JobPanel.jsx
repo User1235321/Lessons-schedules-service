@@ -1,6 +1,10 @@
 import { Alert, Box, Button, Chip, LinearProgress, Stack, Typography } from "@mui/material";
 import { Link as RouterLink } from "react-router";
 
+import {
+  constraintScopeLabel, constraintTypeLabel, createScopeOptions
+} from "../../constraints/constraintModel.js";
+import { useResourceList } from "../../project-editor/useSubjects.js";
 import { paths } from "../../../app/paths.js";
 import { isCancellable, isFinal, JOB_STATUS } from "../jobStatus.js";
 
@@ -70,6 +74,45 @@ function CompletedResults({ projectId, schedules, resultsLoading, resultsError, 
   );
 }
 
+function Diagnostics({ projectId, items }) {
+  const groups = useResourceList(projectId, "groups");
+  const streams = useResourceList(projectId, "streams");
+  const workloads = useResourceList(projectId, "workloads");
+  const subjects = useResourceList(projectId, "subjects");
+  const constraints = useResourceList(projectId, "constraints");
+  const options = createScopeOptions({
+    groups: groups.items ?? [], streams: streams.items ?? [],
+    workloads: workloads.items ?? [], subjects: subjects.items ?? []
+  }, (label, _workload, index) => `${label} (нагрузка №${index + 1})`);
+  const workloadLabel = (id) =>
+    options.WORKLOAD.find((row) => row.id === id)?.label ?? "Название нагрузки недоступно";
+  const constraintLabel = (id) => {
+    const rule = constraints.items?.find((row) => row.id === id);
+    return rule
+      ? `${constraintTypeLabel(rule.constraint_type)} · ${constraintScopeLabel(rule, options)}`
+      : "Название ограничения недоступно";
+  };
+
+  return (
+    <Alert severity="warning" sx={{ mt: 2 }}>
+      Причины отсутствия решения:
+      <ul>
+        {items.map((item, index) => (
+          <li key={index}>
+            {item.message}
+            {item.workload_ids?.length > 0 && (
+              <Typography variant="body2">Учебные нагрузки: {item.workload_ids.map(workloadLabel).join(", ")}</Typography>
+            )}
+            {item.constraint_ids?.length > 0 && (
+              <Typography variant="body2">Конфликтующие ограничения: {item.constraint_ids.map(constraintLabel).join(", ")}</Typography>
+            )}
+          </li>
+        ))}
+      </ul>
+    </Alert>
+  );
+}
+
 export default function JobPanel({
   projectId,
   job,
@@ -93,24 +136,7 @@ export default function JobPanel({
       </Stack>
 
       {isFinal(job.status) ? <Outcome job={job} /> : <Progress job={job} />}
-      {job.diagnostics?.length > 0 && (
-        <Alert severity="warning" sx={{ mt: 2 }}>
-          Причины отсутствия решения:
-          <ul>
-            {job.diagnostics.map((item, index) => (
-              <li key={index}>
-                {item.message}
-                {item.workload_ids?.length > 0 && (
-                  <Typography variant="body2">Учебные нагрузки: {item.workload_ids.join(", ")}</Typography>
-                )}
-                {item.constraint_ids?.length > 0 && (
-                  <Typography variant="body2">Конфликтующие ограничения: {item.constraint_ids.join(", ")}</Typography>
-                )}
-              </li>
-            ))}
-          </ul>
-        </Alert>
-      )}
+      {job.diagnostics?.length > 0 && <Diagnostics projectId={projectId} items={job.diagnostics} />}
       {job.status === "COMPLETED" && (
         <CompletedResults
           projectId={projectId}

@@ -64,8 +64,9 @@ def test_import_ambiguous_workload_and_explicit_id(api, storage):
     response = upload(api, owner, project, [original])
     assert response.status_code == 200, response.text
     result = response.json()
-    (conflict,) = result["validation"]["conflicts"]
-    assert conflict["code"] == "WORKLOAD_AMBIGUOUS"
+    conflicts = result["validation"]["conflicts"]
+    assert {item["code"] for item in conflicts} == {"WORKLOAD_AMBIGUOUS", "TEACHER_COUNT"}
+    conflict = next(item for item in conflicts if item["code"] == "WORKLOAD_AMBIGUOUS")
     assert set(conflict["details"]["workload_ids"]) == {onsite["id"], remote["id"]}
     path = "/schedules/" + result["schedule_ids"][0]
     (saved,) = api.get(path, headers=owner).json()["entries"]

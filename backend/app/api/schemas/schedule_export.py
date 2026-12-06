@@ -76,14 +76,24 @@ def _ods(rows: list[list[str]]) -> bytes:
     return output.getvalue()
 
 
-def encode_schedule(schedule: Schedule, extension: str) -> bytes:
+def portable_schedule(schedule: Schedule) -> dict:
     data = ScheduleResponse.of(schedule).model_dump(mode="json")
+    for entry, row in zip(schedule.entries, data["entries"], strict=True):
+        row["room_assignment_known"] = entry.room_assignment_known
+        row["teacher_assignments_known"] = entry.teacher_assignments_known
+    return data
+
+
+def encode_schedule(schedule: Schedule, extension: str) -> bytes:
+    data = portable_schedule(schedule)
     if extension == "json":
         return json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
     columns = list(ImportedEntry.model_fields)
     rows = []
     for entry in data["entries"]:
         entry["teachers"] = json.dumps(entry["teachers"], ensure_ascii=False)
+        for key in ("room_assignment_known", "teacher_assignments_known"):
+            entry[key] = json.dumps(entry[key])
         rows.append([entry[name] or "" for name in columns])
     if extension == "csv":
         return _csv(columns, rows)

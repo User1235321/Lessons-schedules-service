@@ -87,7 +87,16 @@ def _updated_entry(
                 TeacherAssignment(names[assignment.teacher_id], assignment.teacher_id)
             )
         changes["teachers"] = tuple(assignments)
-    return replace(entry, **changes)
+    updated = replace(
+        entry,
+        room_assignment_known=entry.room_assignment_known
+        or bool({"room_id", "room_name"} & changes.keys()),
+        teacher_assignments_known=entry.teacher_assignments_known or "teachers" in changes,
+        **changes,
+    )
+    if {"room_id", "room_name", "lesson_format"} & changes.keys():
+        updated.check_room_assignment()
+    return updated
 
 
 @dataclass(frozen=True)

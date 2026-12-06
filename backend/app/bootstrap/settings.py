@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     database_echo: bool = False
 
     redis_url: str = "redis://localhost:6379/0"
-    kafka_bootstrap_servers: str = "localhost:9092"
+    kafka_bootstrap_servers: str = "127.0.0.1:9092"
 
     minio_endpoint: str = "localhost:9000"
     minio_access_key: str = "minio"

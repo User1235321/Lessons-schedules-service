@@ -37,7 +37,12 @@ export function useResourceForm({ open, initialValues, validate, onSubmit, error
       await onSubmit(values);
     } catch (error) {
       const { fields, form } = toFormErrors(error);
-      setErrors(Object.fromEntries(Object.entries(fields).map(([field, message]) => [errorAliases[field] ?? field, message])));
+      const mapped = {};
+      for (const [field, message] of Object.entries(fields)) {
+        const name = errorAliases[field] ?? field;
+        mapped[name] = [mapped[name], message].filter(Boolean).join("\n");
+      }
+      setErrors(mapped);
       setFormError(form);
       setSubmitting(false);
     }

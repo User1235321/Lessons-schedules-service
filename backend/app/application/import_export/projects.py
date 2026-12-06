@@ -1,3 +1,4 @@
+from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from uuid import UUID
@@ -27,7 +28,7 @@ from app.domain.academic.workload import Workload
 from app.domain.files import StoredFile, StoredFileCategory, validate_archive_history
 from app.domain.projects.project import Project
 from app.domain.scheduling.constraints import ExtraConstraintSnapshot
-from app.domain.scheduling.job import Job
+from app.domain.scheduling.job import Job, JobStatus
 from app.domain.scheduling.problem import OptimizationCriterionSnapshot, ScheduleProblem
 from app.domain.scheduling.schedule import Schedule
 from app.domain.shared.errors import Conflict, DomainError, InvalidValue
@@ -38,6 +39,40 @@ from app.domain.shared.ids import ProjectId, StoredFileId, UserId
 class ArchivedJob:
     job: Job
     problem: ScheduleProblem | None
+
+
+def validate_job_results(jobs: Iterable[Job], schedules: Iterable[Schedule]) -> None:
+    by_id = {job.id: job for job in jobs}
+    indices = defaultdict(list)
+    for schedule in schedules:
+        if schedule.job_id is None:
+            continue
+        job = by_id.get(schedule.job_id)
+        if (
+            job is None
+            or job.status is not JobStatus.COMPLETED
+            or job.project_id != schedule.project_id
+        ):
+            raise InvalidValue(
+                "У расписания отсутствует завершённое задание проекта", field="job_id"
+            )
+        indices[job.id].append(schedule.result_index)
+    for job in by_id.values():
+        if job.status is not JobStatus.COMPLETED:
+            continue
+        variants = sorted(indices[job.id])
+        if not variants and not job.diagnostics:
+            raise InvalidValue(
+                "У завершённого задания отсутствуют результаты и диагностика", field="jobs"
+            )
+        if variants and job.diagnostics:
+            raise InvalidValue(
+                "У задания с диагностикой отсутствия решения есть варианты", field="jobs"
+            )
+        if len(variants) > job.result_options.limit or variants != list(
+            range(1, len(variants) + 1)
+        ):
+            raise InvalidValue("Нарушена нумерация вариантов задания", field="result_index")
 
 
 @dataclass(frozen=True)
@@ -84,6 +119,10 @@ class ProjectContents:
         jobs = uow.jobs.list_in_project(self.project.id)
         if any(not job.is_terminal for job in jobs):
             raise Conflict("Завершите активные расчёты перед экспортом проекта")
+        try:
+            validate_job_results(jobs, self.schedules)
+        except InvalidValue as error:
+            raise Conflict(error.message, field=error.field) from error
         self.jobs = [ArchivedJob(job, uow.jobs.get_problem(job.id)) for job in jobs]
         self.files = self._read_files(uow.files.list_in_project(self.project.id), storage)
 

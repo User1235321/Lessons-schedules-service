@@ -12,7 +12,7 @@ describe("toFormErrors (project editor)", () => {
 
     expect(toFormErrors(error)).toEqual({
       fields: { name: "Такая дисциплина уже есть" },
-      form: null
+      form: "name — Такая дисциплина уже есть"
     });
   });
 
@@ -24,19 +24,22 @@ describe("toFormErrors (project editor)", () => {
     const error = apiError(422, "INVALID_VALUE", "Некорректные данные", { field });
 
     expect(toFormErrors(error)).toEqual({
-      fields: { [root]: "Некорректные данные" },
-      form: null
+      fields: { [root]: `${field} — Некорректные данные` },
+      form: `${field} — Некорректные данные`
     });
   });
 
   it("marks top-level fields of a request validation error", () => {
     const error = apiError(422, "VALIDATION_ERROR", "Проверьте введённые данные", {
-      fields: [{ field: "availability.0.start_time", reason: "bad time" }]
+      fields: [
+        { field: "availability.0.start_time", reason: "bad time" },
+        { field: "availability.2.end_time", reason: "too early" }
+      ]
     });
 
     expect(toFormErrors(error)).toEqual({
-      fields: { availability: "Некорректное значение" },
-      form: "Проверьте введённые данные"
+      fields: { availability: "availability.0.start_time — bad time\navailability.2.end_time — too early" },
+      form: "availability.0.start_time — bad time\navailability.2.end_time — too early"
     });
   });
 

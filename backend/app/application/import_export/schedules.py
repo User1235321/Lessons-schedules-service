@@ -10,7 +10,7 @@ from app.application.shared.uow import UnitOfWork
 from app.domain.files import StoredFile
 from app.domain.scheduling.problem import ScheduleProblem
 from app.domain.scheduling.schedule import Schedule, ScheduleConflict, ScheduleEntry, ScheduleSource
-from app.domain.scheduling.validation import resolve_workload, validate_schedule
+from app.domain.scheduling.validation import WorkloadIndex, validate_schedule
 from app.domain.shared.ids import ProjectId, ScheduleId, UserId
 
 
@@ -32,35 +32,40 @@ class ImportResult:
 def _normalize_entries(
     entries: list[ScheduleEntry], problem: ScheduleProblem
 ) -> tuple[list[ScheduleEntry], list[ImportIssue]]:
-    workloads = {workload.id for workload in problem.workloads}
+    index = WorkloadIndex(problem)
     rooms = {room.id: room.name for room in problem.rooms}
     teachers = {teacher.id: teacher.full_name for teacher in problem.teachers}
     normalized = []
     errors = []
     for entry in entries:
-        workload_id = entry.workload_id if entry.workload_id in workloads else None
-        if workload_id is not None and resolve_workload(entry, problem) is None:
+        workload_id = entry.workload_id if entry.workload_id in index.workloads else None
+        if workload_id is not None and index.resolve(entry) is None:
             errors.append(ImportIssue(
                 None,
                 "workload_id",
                 f"Для занятия {entry.id} указана несовместимая учебная нагрузка {workload_id}",
             ))
             workload_id = None
-        workload = resolve_workload(replace(entry, workload_id=workload_id), problem)
-        normalized.append(replace(
-            entry,
-            workload_id=workload.id if workload is not None else None,
-            room_id=entry.room_id if entry.room_id in rooms else None,
-            room_name=rooms.get(entry.room_id, entry.room_name),
-            teachers=tuple(
-                replace(
-                    assignment,
-                    teacher_id=assignment.teacher_id if assignment.teacher_id in teachers else None,
-                    display_name=teachers.get(assignment.teacher_id, assignment.display_name),
-                )
-                for assignment in entry.teachers
-            ),
-        ))
+        workload = index.resolve(replace(entry, workload_id=workload_id))
+        normalized.append(
+            replace(
+                entry,
+                workload_id=workload.id if workload is not None else None,
+                room_id=entry.room_id if entry.room_id in rooms else None,
+                room_name=rooms.get(entry.room_id, entry.room_name)
+                or (str(entry.room_id) if entry.room_id else None),
+                teachers=tuple(
+                    replace(
+                        assignment,
+                        teacher_id=assignment.teacher_id
+                        if assignment.teacher_id in teachers
+                        else None,
+                        display_name=teachers.get(assignment.teacher_id, assignment.display_name),
+                    )
+                    for assignment in entry.teachers
+                ),
+            )
+        )
     return normalized, errors
 
 

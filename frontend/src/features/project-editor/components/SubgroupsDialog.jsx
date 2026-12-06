@@ -174,7 +174,7 @@ export default function SubgroupsDialog({ open, item: group, projectId, onClose,
 
         <form noValidate onSubmit={handleSubmit}>
           <Stack spacing={2} sx={{ pt: 1 }}>
-            {formError && <Alert severity="error">{formError}</Alert>}
+            {formError && <Alert severity="error" sx={{ whiteSpace: "pre-line" }}>{formError}</Alert>}
             <Typography variant="subtitle2">
               {editing ? `Изменить подгруппу «${editing.name}»` : "Новая подгруппа"}
             </Typography>

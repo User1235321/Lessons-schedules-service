@@ -243,7 +243,7 @@ def test_auto_repair_explains_when_pinned_day_has_no_placements():
     assert not result.variants
     (diagnostic,) = result.diagnostics
     assert diagnostic.workload_ids == (WORKLOAD,)
-    assert str(original.id) in diagnostic.message
+    assert original.subject_name in diagnostic.message
     assert "DAY" in diagnostic.message
 
 
@@ -345,7 +345,7 @@ def test_processing_rejects_ambiguous_import(job_type):
 
     assert result.status is SolverStatus.INFEASIBLE
     assert not result.variants
-    assert str(original.id) in result.diagnostics[0].message
+    assert original.subject_name in result.diagnostics[0].message
 
 
 def test_explicit_workload_id_takes_precedence_over_format():
@@ -597,3 +597,121 @@ def test_fixed_entry_does_not_choose_teacher_from_ambiguous_name():
 
     assert result.status is SolverStatus.INFEASIBLE
     assert not result.variants
+
+
+@pytest.mark.parametrize("mode", [JobType.REOPTIMIZE_MIN_CHANGES, JobType.AUTO_REPAIR])
+def test_partial_schedule_retains_occurrence_and_adds_missing_one(mode):
+    original = entry(10)
+    data = problem(
+        workloads=(workload(occurrences=2),),
+        teachers=(teacher(availability=(window(time(9), time(11)),)),),
+    )
+    source = ExistingScheduleInput(schedule=schedule(original))
+    result = ExistingScheduleSolver().solve(source, mode, data, RecordingControl())
+    assert result.status is SolverStatus.SOLVED
+    entries = result.variants[0].entries
+    assert original in entries
+    assert len({row.id for row in entries}) == 2
+    assert {row.start_time for row in entries} == {time(9), time(10)}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_surplus_keeps_best_occurrence_regardless_of_source_order(reverse):
+    missing_slot, retained = entry(8), entry(9)
+    originals = (missing_slot, retained)
+    source = ExistingScheduleInput(schedule=schedule(*(originals[::-1] if reverse else originals)))
+    result = ExistingScheduleSolver().solve(
+        source, JobType.REOPTIMIZE_MIN_CHANGES, problem(), RecordingControl()
+    )
+    assert result.variants[0].entries == (retained,)
+
+
+def test_surplus_occurrence_with_fixed_day_must_survive():
+    pinned, cheaper = entry(8), entry(9)
+    source = ExistingScheduleInput(
+        schedule=schedule(cheaper, pinned),
+        pins=(ScheduleEntryPin(pinned.id, (EntryPinField.DAY,)),),
+    )
+    result = ExistingScheduleSolver().solve(
+        source, JobType.AUTO_REPAIR, problem(), RecordingControl()
+    )
+    assert result.variants[0].entries == (replace(pinned, start_time=time(9), end_time=time(10)),)
+
+
+def test_unrelated_import_row_does_not_hide_known_missing_occurrences_or_week():
+    other = replace(entry(10), workload_id=None, lesson_type="LAB")
+    data = replace(
+        problem(workloads=(workload(occurrences=2),)),
+        constraints=(
+            ExtraConstraintSnapshot(
+                uuid4(),
+                ConstraintKind.EVERY_WEEK,
+                ConstraintScope(ConstraintScopeKind.WORKLOAD, WORKLOAD),
+                EveryWeekParameters(),
+            ),
+        ),
+    )
+    assert {"EVERY_WEEK", "WORKLOAD_OCCURRENCES"} <= {
+        c.code for c in validate_schedule(schedule(entry(9), other), data)
+    }
+    unknown = replace(other, lesson_type=None, week="EVEN")
+    assert not {"EVERY_WEEK", "WORKLOAD_OCCURRENCES"} & {
+        c.code for c in validate_schedule(schedule(entry(9), unknown), data)
+    }
+
+
+@pytest.mark.parametrize("change", ["lesson_type", "subject_id", "target"])
+def test_historical_occurrence_cannot_cover_changed_workload(change):
+    from app.domain.scheduling.problem import WorkloadTarget, WorkloadTargetKind
+    from app.domain.scheduling.resources import GroupSnapshot
+
+    original = entry(9)
+    data = problem()
+    subject = SubjectSnapshot(uuid4(), "Алгебра")
+    group = GroupSnapshot(uuid4(), "Другая группа", 20)
+    changes = {
+        "lesson_type": "PRACTICE",
+        "subject_id": subject.id,
+        "target": WorkloadTarget(WorkloadTargetKind.GROUP, group.id),
+    }
+    data = replace(
+        data,
+        subjects=(*data.subjects, subject),
+        groups=(*data.groups, group),
+        workloads=(replace(data.workloads[0], **{change: changes[change]}),),
+    )
+    imported = schedule(original)
+    generated = replace(
+        imported,
+        source=ScheduleSource.GENERATED,
+        job_id=uuid4(),
+        result_index=1,
+        criterion_scores=(),
+    )
+    for current in (imported, generated):
+        conflicts = validate_schedule(current, data)
+        assert {"WORKLOAD_ID_MISMATCH", "WORKLOAD_OCCURRENCES"} <= {c.code for c in conflicts}
+        assert next(c for c in conflicts if c.code == "WORKLOAD_OCCURRENCES").details["actual"] == 0
+        assert current.entries == (original,)
+
+
+def test_recreated_workload_keeps_matching_source_occurrence():
+    original = replace(entry(9), workload_id=uuid4())
+    source = ExistingScheduleInput(schedule=schedule(original))
+    result = ExistingScheduleSolver().solve(
+        source, JobType.REOPTIMIZE_MIN_CHANGES, problem(), RecordingControl()
+    )
+    assert result.variants[0].entries == (replace(original, workload_id=WORKLOAD),)
+
+
+def test_reprocessing_keeps_source_order_when_workload_order_differs():
+    first, second = entry(9), replace(entry(10), workload_id=uuid4())
+    data = problem(
+        workloads=(workload(second.workload_id), workload(first.workload_id)),
+        teachers=(teacher(availability=(window(time(9), time(11)),)),),
+    )
+    result = ExistingScheduleSolver().solve(
+        ExistingScheduleInput(schedule=schedule(first, second)),
+        JobType.REOPTIMIZE_MIN_CHANGES, data, RecordingControl(),
+    )
+    assert result.variants[0].entries == (first, second)

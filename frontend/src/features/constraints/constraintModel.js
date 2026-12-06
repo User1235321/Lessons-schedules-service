@@ -51,7 +51,10 @@ export const criterionTypeLabel = (type) =>
 export const allowedScopeTypes = (kind) =>
   WORKLOAD_ONLY.has(kind) ? SCOPE_TYPES.filter((type) => type.value === "WORKLOAD") : SCOPE_TYPES;
 
-export function createScopeOptions({ groups, streams, workloads, subjects }) {
+export function createScopeOptions(
+  { groups, streams, workloads, subjects },
+  duplicateLabel = (label, workload) => `${label} — ID: ${workload.id}`
+) {
   const targets = targetOptions({ groups, streams });
   const subjectNames = new Map(subjects.map((subject) => [subject.id, subject.name]));
   const labels = workloads.map((workload) => {
@@ -75,7 +78,7 @@ export function createScopeOptions({ groups, streams, workloads, subjects }) {
     WORKLOAD: workloads.map((workload, index) => ({
       id: workload.id,
       label: labelCounts.get(labels[index]) > 1
-        ? `${labels[index]} — ID: ${workload.id}`
+        ? duplicateLabel(labels[index], workload, index)
         : labels[index]
     }))
   };

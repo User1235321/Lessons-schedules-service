@@ -1,8 +1,9 @@
-from collections import Counter
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
-from uuid import UUID
+from uuid import UUID, uuid5
 
+from app.domain.projects.settings import ProjectSettings
 from app.domain.scheduling.job import (
     EntryPinField,
     ExistingScheduleInput,
@@ -27,8 +28,8 @@ from app.domain.scheduling.solver import (
     SolverResult,
     SolverStatus,
 )
-from app.domain.scheduling.validation import resolve_workload, validate_schedule
-from app.domain.shared.ids import JobId
+from app.domain.scheduling.validation import WorkloadIndex, validate_schedule
+from app.domain.shared.ids import JobId, ScheduleEntryId
 from app.scheduling.candidates import (
     LessonRequirements,
     Placement,
@@ -38,6 +39,7 @@ from app.scheduling.candidates import (
     check_cancelled,
     incomplete_subgroup_diagnostics,
     iter_placement_domains,
+    iter_placements,
     iter_teacher_sets,
     prepare_requirements,
     teacher_set_counts,
@@ -65,6 +67,10 @@ def _teachers_preserved(
     return None not in original_ids and original_ids <= candidate_ids
 
 
+def _known_empty_teachers(entry: ScheduleEntry) -> bool:
+    return entry.teacher_assignments_known and not entry.teachers
+
+
 def _same_day(original: ScheduleEntry, candidate: ScheduleEntry) -> bool:
     return (original.week, original.weekday) == (candidate.week, candidate.weekday)
 
@@ -81,7 +87,8 @@ def _distance(
     if teacher_names is None:
         teacher_names = teacher_name_index((), (original, candidate))
     return _base_distance(original, candidate) + int(
-        not _teachers_preserved(original, candidate, teacher_names)
+        (_known_empty_teachers(original) and bool(candidate.teachers))
+        or not _teachers_preserved(original, candidate, teacher_names)
     )
 
 
@@ -92,7 +99,7 @@ def _base_distance(original: ScheduleEntry, candidate: ScheduleEntry) -> int:
             not _same_time(original, candidate),
             original.lesson_format is not None
             and original.lesson_format != candidate.lesson_format,
-            bool(original.room_id or original.room_name)
+            (original.room_assignment_known or bool(original.room_id or original.room_name))
             and not _resource_equal(
                 original.room_id, original.room_name, candidate.room_id, candidate.room_name
             ),
@@ -166,12 +173,18 @@ class _Options:
         def can_extend(prefix, tail, remaining):
             return allowed(delta, domain, prefix, tail, remaining)
 
-        preserve = None if unchanged and changed else unchanged
+        known_empty = _known_empty_teachers(self.original)
+        if known_empty and not changed:
+            return
+        preserve = None if known_empty or (unchanged and changed) else unchanged
         for teachers in iter_teacher_sets(
             domain.teachers, count, control,
             required=self.required_teachers, preserve=preserve, can_extend=can_extend,
         ):
-            teacher_cost = int(not self.required_teachers <= {teacher.id for teacher in teachers})
+            teacher_cost = int(
+                (known_empty and bool(teachers))
+                or not self.required_teachers <= {teacher.id for teacher in teachers}
+            )
             for room, cost in room_costs:
                 check_cancelled(control)
                 if delta != cost + teacher_cost or (self.fixed and teacher_cost):
@@ -188,6 +201,66 @@ class _Options:
             for option in self.factory():
                 check_cancelled(control)
                 yield from self._domain_options(option, delta, occupied, control, allowed)
+
+
+
+@dataclass(frozen=True)
+class _Insertion:
+    requirements: LessonRequirements
+    settings: ProjectSettings
+    entry_id: ScheduleEntryId
+    min_cost: int
+    count: int
+
+    @property
+    def quality_bound(self) -> tuple[int, int]:
+        # Optimistic bound to avoid eliminating a valid optimum.
+        return 0, self.requirements.workload.required_teacher_count
+
+    def iterate(
+        self, occupied: ResourceOccupancy, control: SolverControl, allowed: OptionFilter
+    ) -> Iterator[Option]:
+        def extend(domain, prefix, tail, remaining):
+            return allowed(self.min_cost, domain, prefix, tail, remaining)
+
+        for placement in iter_placements(
+            self.requirements,
+            self.settings,
+            control,
+            restrict_domain=lambda domain: occupied.restrict(domain, control),
+            can_extend=extend,
+        ):
+            yield self.min_cost, placement, placement.to_entry(self.entry_id)
+
+
+@dataclass(frozen=True)
+class _Choice:
+    options: tuple[_Options | _Insertion, ...]
+
+    @property
+    def count(self) -> int:
+        return sum(option.count for option in self.options)
+
+    @property
+    def requirements(self) -> LessonRequirements:
+        return self.options[0].requirements
+
+    @property
+    def min_cost(self) -> int:
+        return min(option.min_cost for option in self.options)
+
+    @property
+    def quality_bound(self) -> tuple[int, int]:
+        return (
+            min(option.quality_bound[0] for option in self.options),
+            max(option.quality_bound[1] for option in self.options),
+        )
+
+    def iterate(
+        self, occupied: ResourceOccupancy, control: SolverControl, allowed: OptionFilter
+    ) -> Iterator[Option]:
+        for option in self.options:
+            yield from option.iterate(occupied, control, allowed)
 
 
 def _options(
@@ -240,6 +313,8 @@ def _options(
         total, preserved = teacher_set_counts(
             domain.teachers, domain.requirements.workload.required_teacher_count, required
         )
+        if _known_empty_teachers(original) and domain.requirements.workload.required_teacher_count:
+            preserved = 0
         count += (preserved if fixed else total) * len(option.room_costs)
         if preserved or (not fixed and total):
             early, preferred = domain_bounds(domain, include_preferences, control)
@@ -291,69 +366,111 @@ class ExistingScheduleSolver:
             return SolverResult(SolverStatus.INFEASIBLE, diagnostics=diagnostics)
         requirements = _requirements_by_format(problem, control)
         by_workload = {item.workload.id: item for item in requirements.values()}
-        workloads = {item.id: item for item in problem.workloads}
-        linked = []
-        for entry in source.schedule.entries:
-            check_cancelled(control)
-            workload = (
-                resolve_workload(entry, problem)
-                if source.schedule.source is ScheduleSource.IMPORTED
-                else workloads.get(entry.workload_id)
-            )
-            if workload is None:
-                return _infeasible(
-                    f"Для занятия {entry.id} не найдена однозначная учебная нагрузка "
-                    "с данными для расчёта. Уточните данные занятия или идентификатор нагрузки."
-                )
-            linked.append(workload.id)
-        counts = Counter(linked)
-        mismatched = tuple(
-            workload.id
-            for workload in problem.workloads
-            if counts[workload.id] != workload.occurrences_per_cycle
-        )
-        if mismatched:
-            return _infeasible("Количество занятий не соответствует учебной нагрузке", mismatched)
+        index = WorkloadIndex(problem)
         teacher_names = teacher_name_index(
             ((teacher.id, teacher.full_name) for teacher in problem.teachers),
             source.schedule.entries,
         )
         fixed = set(source.fixed_entry_ids)
         pins = {pin.entry_id: pin.fields for pin in source.pins}
+        mandatory = fixed | pins.keys()
+        candidates = defaultdict(list)
+        flexible = set()
         pinned_workloads = []
-        choices = []
-        for entry, workload_id in zip(source.schedule.entries, linked, strict=True):
+        for entry in source.schedule.entries:
             check_cancelled(control)
-            is_fixed = entry.id in fixed
-            pinned_fields = pins.get(entry.id, ())
-            options = _options(
-                entry,
-                workload_id,
-                workloads[workload_id].lesson_format,
-                requirements,
-                problem,
-                is_fixed,
-                pinned_fields,
-                control,
-                teacher_names,
-            )
-            if not options:
-                if pinned_fields:
-                    fields = ", ".join(pinned_fields)
+            reference = entry
+            matches = index.candidates(reference)
+            if not matches and entry.workload_id is not None:
+                # Нагрузку могли удалить и создать заново. Старый ID сам по себе
+                # не даёт права перенести занятие на другую дисциплину или цель.
+                reference = replace(entry, workload_id=None)
+                matches = index.matches(reference)
+            if len(matches) > 1:
+                if index.matches(reference):
                     return _infeasible(
-                        f"Для занятия {entry.id} нет допустимых размещений "
-                        f"с фиксацией полей {fields}",
-                        (workload_id,),
+                        f"Для «{entry.subject_name}» найдены разные нагрузки. Уточните нагрузку занятия.",
+                        tuple(item.id for item in matches),
                     )
-                if is_fixed:
+                flexible.add(entry.id)
+            for workload in matches:
+                candidates[workload.id].append(entry)
+            if entry.id in mandatory:
+                if not matches:
                     return _infeasible(
-                        f"Зафиксированное размещение занятия {entry.id} недопустимо",
-                        (workload_id,),
+                        "Зафиксированному занятию не соответствует актуальная нагрузка"
                     )
-                return _infeasible("Для занятия отсутствуют допустимые размещения", (workload_id,))
-            if is_fixed or pinned_fields:
-                pinned_workloads.append(workload_id)
-            choices.append(options)
+                pinned_workloads.extend(item.id for item in matches)
+        if not problem.workloads:
+            if not source.schedule.entries or all(e.workload_id for e in source.schedule.entries):
+                return FeasibleScheduleSolver().solve(problem, ResultOptions(), control)
+            return _infeasible("Для повторного расчёта отсутствуют данные учебной нагрузки")
+
+        choices: list[_Choice] = []
+        total = sum(item.occurrences_per_cycle for item in problem.workloads)
+        # Каждая вставка также оставляет ещё одно исходное занятие несопоставленным.
+        # Даже все пять изменений у каждого занятия стоят меньше одной лишней вставки.
+        insertion_cost = 5 * total + 1
+        min_insertions = 0
+        for workload in problem.workloads:
+            check_cancelled(control)
+            originals = candidates[workload.id]
+            count = workload.occurrences_per_cycle
+            min_insertions += max(0, count - len(originals))
+            options_by_entry = []
+            for original in originals:
+                options = _options(
+                    original,
+                    workload.id,
+                    workload.lesson_format,
+                    requirements,
+                    problem,
+                    original.id in fixed,
+                    pins.get(original.id, ()),
+                    control,
+                    teacher_names,
+                )
+                if not options and original.id in mandatory and original.id not in flexible:
+                    fields = ", ".join(pins.get(original.id, ()))
+                    label = original.subject_name or "занятия"
+                    return _infeasible(
+                        f"Для «{label}» нет допустимых размещений с фиксацией {fields}".rstrip(),
+                        (workload.id,),
+                    )
+                options_by_entry.append(options)
+
+            # При однозначной связи каждый сохранённый оригинал сам представляет
+            # одно проведение. Перебор подмножеств нужен только при избытке или неоднозначности.
+            direct = len(originals) <= count and not any(e.id in flexible for e in originals)
+            if direct:
+                choices.extend(_Choice((opts,)) for opts in options_by_entry if opts)
+                remaining = count - sum(bool(opts) for opts in options_by_entry)
+                shared = []
+            else:
+                remaining = count
+                shared = sorted(
+                    (opts for opts in options_by_entry if opts), key=lambda opts: opts.min_cost
+                )
+            requirement = requirements.get((workload.id, workload.lesson_format))
+            insertion_count = 0
+            if requirement is not None and remaining:
+                for domain in iter_placement_domains(requirement, problem.settings, control):
+                    total_options, _ = teacher_set_counts(
+                        domain.teachers, requirement.workload.required_teacher_count, frozenset()
+                    )
+                    insertion_count += total_options * len(domain.rooms)
+            for occurrence in range(remaining):
+                alternatives: list[_Options | _Insertion] = list(shared)
+                if requirement is not None and insertion_count:
+                    new_id = ScheduleEntryId(uuid5(source.schedule.id, f"{workload.id}/{occurrence}"))
+                    alternatives.append(_Insertion(
+                        requirement, problem.settings, new_id, insertion_cost, insertion_count,
+                    ))
+                if not alternatives:
+                    return _infeasible(
+                        "Для занятия отсутствуют допустимые размещения", (workload.id,)
+                    )
+                choices.append(_Choice(tuple(alternatives)))
         template = replace(
             source.schedule,
             source=ScheduleSource.GENERATED,
@@ -370,22 +487,29 @@ class ExistingScheduleSolver:
             problem,
             control,
             pinned_workloads=tuple(dict.fromkeys(pinned_workloads)),
+            mandatory=mandatory,
+            minimum_cost=min_insertions * insertion_cost,
+            source_order={entry.id: i for i, entry in enumerate(source.schedule.entries)},
         )
 
     def _search(
         self,
         schedule: Schedule,
-        choices: list[_Options],
+        choices: list[_Choice],
         scorer: PlacementScorer,
         problem: ScheduleProblem,
         control: SolverControl,
         *,
         pinned_workloads: tuple[UUID, ...],
+        mandatory: set[UUID],
+        minimum_cost: int,
+        source_order: dict[UUID, int],
     ) -> SolverResult:
         if not choices:
             return _infeasible("В расписании отсутствуют занятия")
         order = sorted(range(len(choices)), key=lambda i: choices[i].count)
         selected: list[tuple[Placement, ScheduleEntry]] = []
+        used: set[UUID] = set()
         costs = [0]
         best_rank = None
         best = None
@@ -429,17 +553,22 @@ class ExistingScheduleSolver:
             if option is None:
                 stack.pop()
                 if selected:
-                    previous, _ = selected.pop()
+                    previous, removed = selected.pop()
+                    used.remove(removed.id)
                     occupied.remove(previous)
                     costs.pop()
                 continue
             delta, placement, candidate = option
+            if candidate.id in used:
+                continue
             cost = costs[-1] + delta
             if best_rank is not None and cost + suffix_costs[depth + 1] > best_rank[0]:
                 continue
             assignments = (*selected, (placement, candidate))
             entries = tuple(entry for _, entry in assignments)
             complete = len(entries) == len(order)
+            if complete and not mandatory <= used | {candidate.id}:
+                continue
             if validate_schedule(
                 replace(schedule, entries=entries), problem, partial_assignment=not complete
             ):
@@ -448,19 +577,21 @@ class ExistingScheduleSolver:
                 deepest = len(entries)
                 control.report_progress(JobProgress(min(99, 100 * deepest / len(order))))
             if complete:
-                original_order = tuple(
-                    item for _, item in sorted(zip(order, assignments, strict=True))
+                slot_order = (item for _, item in sorted(zip(order, assignments, strict=True)))
+                original_order = sorted(
+                    slot_order, key=lambda item: source_order.get(item[1].id, len(source_order))
                 )
                 scores = scorer.score(tuple(item[0] for item in original_order), control)
                 rank = (cost, *scorer.rank(scores))
                 if best_rank is None or rank < best_rank:
                     best_rank = rank
                     best = ScheduleVariant(tuple(item[1] for item in original_order), scores)
-                    if rank == (0, *scorer.best_possible):
+                    if rank == (minimum_cost, *scorer.best_possible):
                         break
             else:
                 selected.append((placement, candidate))
                 occupied.add(placement)
+                used.add(candidate.id)
                 costs.append(cost)
                 stack.append(candidates(len(entries)))
         check_cancelled(control)

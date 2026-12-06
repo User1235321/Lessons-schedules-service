@@ -11,6 +11,7 @@ from app.domain.scheduling.constraint_validation import (
     seconds,
 )
 from app.domain.scheduling.constraints import (
+    ConstraintKind,
     ConstraintScope,
     ConstraintScopeKind,
     MinimumGapParameters,
@@ -126,58 +127,72 @@ def _participant_targets(problem: ScheduleProblem):
     return targets
 
 
-def _matching_workloads(
-    entry: ScheduleEntry, problem: ScheduleProblem
-) -> tuple[WorkloadSnapshot, ...]:
-    subject_label = _label(entry.subject_name)
-    participant_label = _label(entry.participant_label)
-    if entry.workload_id is None and not (subject_label and participant_label and entry.lesson_type):
-        return ()
-    subjects = {subject.id: _label(subject.name) for subject in problem.subjects}
-    groups = {group.id: group.name for group in problem.groups}
-    participants = {
-        WorkloadTargetKind.GROUP: {key: _label(name) for key, name in groups.items()},
-        WorkloadTargetKind.SUBGROUP: {
-            subgroup.id: _label(f"{groups[subgroup.group_id]} / {subgroup.name}")
-            for subgroup in problem.subgroups
-            if subgroup.group_id in groups
-        },
-        WorkloadTargetKind.STREAM: {stream.id: _label(stream.name) for stream in problem.streams},
-    }
-    if entry.workload_id is not None:
-        workload = next(
-            (item for item in problem.workloads if item.id == entry.workload_id), None
-        )
-        if workload is None:
-            return ()
-        known_subject = subject_label is not None and subject_label in subjects.values()
-        known_participant = participant_label is not None and any(
-            participant_label in labels.values() for labels in participants.values()
-        )
-        if (
-            (entry.lesson_type is not None and entry.lesson_type != workload.lesson_type)
-            or (known_subject and subject_label != subjects.get(workload.subject_id))
-            or (
-                known_participant
-                and participant_label
-                != participants[workload.target.kind].get(workload.target.resource_id)
+class WorkloadIndex:
+    def __init__(self, problem: ScheduleProblem):
+        self.workloads = {item.id: item for item in problem.workloads}
+        self.subjects = {item.id: _label(item.name) for item in problem.subjects}
+        groups = {item.id: item.name for item in problem.groups}
+        self.participants = {
+            WorkloadTargetKind.GROUP: {key: _label(name) for key, name in groups.items()},
+            WorkloadTargetKind.SUBGROUP: {
+                item.id: _label(f"{groups[item.group_id]} / {item.name}")
+                for item in problem.subgroups
+                if item.group_id in groups
+            },
+            WorkloadTargetKind.STREAM: {item.id: _label(item.name) for item in problem.streams},
+        }
+
+        self.known_subjects = set(self.subjects.values())
+        self.known_targets = {
+            label for names in self.participants.values() for label in names.values()
+        }
+
+    def compatible(self, entry: ScheduleEntry, workload: WorkloadSnapshot) -> bool:
+        if entry.workload_id is not None and entry.workload_id != workload.id:
+            return False
+        subject = _label(entry.subject_name)
+        target = _label(entry.participant_label)
+        expected_subject = self.subjects.get(workload.subject_id)
+        expected_target = self.participants[workload.target.kind].get(workload.target.resource_id)
+        return (
+            (entry.lesson_type is None or entry.lesson_type == workload.lesson_type)
+            and (
+                subject is None
+                or subject == expected_subject
+                or (entry.workload_id is not None and subject not in self.known_subjects)
             )
+            and (
+                target is None
+                or target == expected_target
+                or (entry.workload_id is not None and target not in self.known_targets)
+            )
+        )
+
+    def candidates(self, entry: ScheduleEntry) -> tuple[WorkloadSnapshot, ...]:
+        if entry.workload_id is not None:
+            workload = self.workloads.get(entry.workload_id)
+            return (workload,) if workload and self.compatible(entry, workload) else ()
+        return tuple(
+            item
+            for item in self.workloads.values()
+            if self.compatible(entry, item)
+            and (entry.lesson_format is None or item.lesson_format == entry.lesson_format)
+        )
+
+    def matches(self, entry: ScheduleEntry) -> tuple[WorkloadSnapshot, ...]:
+        if entry.workload_id is None and not (
+            _label(entry.subject_name) and _label(entry.participant_label) and entry.lesson_type
         ):
             return ()
-        return (workload,)
-    return tuple(
-        workload
-        for workload in problem.workloads
-        if workload.lesson_type == entry.lesson_type
-        and subjects.get(workload.subject_id) == subject_label
-        and participants[workload.target.kind].get(workload.target.resource_id) == participant_label
-        and (entry.lesson_format is None or workload.lesson_format == entry.lesson_format)
-    )
+        return self.candidates(entry)
+
+    def resolve(self, entry: ScheduleEntry) -> WorkloadSnapshot | None:
+        matches = self.matches(entry)
+        return matches[0] if len(matches) == 1 else None
 
 
 def resolve_workload(entry: ScheduleEntry, problem: ScheduleProblem) -> WorkloadSnapshot | None:
-    matches = _matching_workloads(entry, problem)
-    return matches[0] if len(matches) == 1 else None
+    return WorkloadIndex(problem).resolve(entry)
 
 
 def _unlinked_workload_conflict(
@@ -209,26 +224,23 @@ def _unlinked_workload_conflict(
     )
 
 
-def _placements(schedule: Schedule, problem: ScheduleProblem) -> Iterator[_Placement]:
-    workloads = {workload.id: workload for workload in problem.workloads}
+def _placements(
+    schedule: Schedule, problem: ScheduleProblem, index: WorkloadIndex
+) -> Iterator[_Placement]:
     groups = {group.id: group for group in problem.groups}
     subgroups = {subgroup.id: subgroup for subgroup in problem.subgroups}
     streams = {stream.id: stream for stream in problem.streams}
     targets = _participant_targets(problem)
     for entry in schedule.entries:
-        workload = workloads.get(entry.workload_id)
-        workload_conflict = None
-        if schedule.source is ScheduleSource.IMPORTED:
-            candidates = _matching_workloads(entry, problem)
-            workload = candidates[0] if len(candidates) == 1 else None
-            if workload is None:
-                workload_conflict = _unlinked_workload_conflict(entry, candidates, workloads)
+        candidates = index.matches(entry)
+        workload = candidates[0] if len(candidates) == 1 else None
         if workload is None:
+            conflict = _unlinked_workload_conflict(entry, candidates, index.workloads)
             matches = targets.get(_label(entry.participant_label), ())
             if len(matches) == 1:
-                yield _Placement(entry, None, *matches[0], workload_conflict=workload_conflict)
+                yield _Placement(entry, None, *matches[0], workload_conflict=conflict)
             else:
-                yield _Placement(entry, None, (), None, None, workload_conflict=workload_conflict)
+                yield _Placement(entry, None, (), None, None, workload_conflict=conflict)
             continue
         kind, target = workload.target.kind, workload.target.resource_id
         if kind is WorkloadTargetKind.SUBGROUP:
@@ -382,7 +394,7 @@ def _teacher_count_conflicts(
         yield _conflict(
             "TEACHER_DUPLICATE", "Преподаватель назначен на занятие повторно", entry
         )
-    if required is None or not (generated or entry.teachers):
+    if required is None or not (generated or entry.teachers or entry.teacher_assignments_known):
         return
     minimum = maximum = len(known)
     if unresolved and not generated:
@@ -482,7 +494,10 @@ def _room_conflicts(
         room_id = _identity(None, entry.room_name, room_names)
     room = rooms.get(room_id)
     if room is None:
-        if generated and placement.lesson_format is LessonFormat.ONSITE:
+        missing = entry.room_id is None and entry.room_name is None
+        if placement.lesson_format is LessonFormat.ONSITE and (
+            generated or (entry.room_assignment_known and missing)
+        ):
             yield _conflict("ROOM_REQUIRED", "Очному занятию нужна аудитория из справочника", entry)
         return
     if not covered_by(room.availability, entry):
@@ -602,16 +617,10 @@ def _extra_conflicts(
     problem: ScheduleProblem,
     placements: list[_Placement],
     by_workload: dict[UUID, list[ScheduleEntry]],
-    complete: bool,
+    possible: dict[UUID, list[ScheduleEntry]],
     partial_assignment: bool,
 ) -> Iterator[ScheduleConflict]:
     subgroups = {subgroup.id: subgroup for subgroup in problem.subgroups}
-    expected = {workload.id: workload.occurrences_per_cycle for workload in problem.workloads}
-
-    def workload_complete(workload_id: UUID | None) -> bool:
-        return workload_id in expected and (
-            len(by_workload.get(workload_id, ())) >= expected[workload_id]
-        )
     for constraint in problem.constraints:
         scope = constraint.scope
         if scope.kind is ConstraintScopeKind.WORKLOAD:
@@ -624,16 +633,25 @@ def _extra_conflicts(
             if isinstance(params, (RelatedWorkloadParameters, MinimumGapParameters))
             else []
         )
-        available = complete
-        if not partial_assignment and scope.kind is ConstraintScopeKind.WORKLOAD:
-            available = available or (
-                workload_complete(scope.resource_id)
-                and (
-                    not isinstance(params, (RelatedWorkloadParameters, MinimumGapParameters))
-                    or workload_complete(params.workload_id)
+        uncertain = possible.get(scope.resource_id, [])
+        related_uncertain = (
+            possible.get(params.workload_id, [])
+            if isinstance(params, (RelatedWorkloadParameters, MinimumGapParameters))
+            else []
+        )
+        yield from constraint_conflicts(constraint, selected, related, False)
+        if not partial_assignment:
+            # Неизвестные строки могут только восполнить отсутствующие проведения.
+            if constraint.kind is ConstraintKind.EVERY_WEEK:
+                yield from constraint_conflicts(constraint, selected + uncertain, [], True)
+            elif constraint.kind is ConstraintKind.CONSECUTIVE:
+                yield from constraint_conflicts(
+                    constraint, selected, related + related_uncertain, True
                 )
-            )
-        yield from constraint_conflicts(constraint, selected, related, available)
+            elif constraint.kind is ConstraintKind.BEFORE and (
+                not (selected or uncertain) or not (related or related_uncertain)
+            ):
+                yield from constraint_conflicts(constraint, selected, related, True)
 
 
 def incomplete_subgroup_conflicts(problem: ScheduleProblem) -> tuple[ScheduleConflict, ...]:
@@ -652,11 +670,10 @@ def incomplete_subgroup_conflicts(problem: ScheduleProblem) -> tuple[ScheduleCon
 def validate_schedule(
     schedule: Schedule, problem: ScheduleProblem, *, partial_assignment: bool = False
 ) -> list[ScheduleConflict]:
-    placements = list(_placements(schedule, problem))
+    index = WorkloadIndex(problem)
+    placements = list(_placements(schedule, problem, index))
     generated = schedule.source is ScheduleSource.GENERATED
-    complete = not partial_assignment and (
-        generated or bool(placements and all(item.workload is not None for item in placements))
-    )
+    possible: dict[UUID, list[ScheduleEntry]] = defaultdict(list)
     teachers = {teacher.id: teacher for teacher in problem.teachers}
     rooms = {room.id: room for room in problem.rooms}
     subjects = _identities((subject.id, subject.name) for subject in problem.subjects)
@@ -672,17 +689,11 @@ def validate_schedule(
         entry = placement.entry
         if placement.workload is not None:
             by_workload[placement.workload.id].append(entry)
+        elif not generated:
+            for candidate in index.candidates(entry):
+                possible[candidate.id].append(entry)
         if placement.workload_conflict is not None:
             conflicts.append(placement.workload_conflict)
-        if placement.workload is None and generated:
-            conflicts.append(
-                _conflict(
-                    "WORKLOAD_NOT_FOUND",
-                    "Учебная нагрузка занятия отсутствует в проекте",
-                    entry,
-                    workload_id=str(entry.workload_id),
-                )
-            )
         conflicts.extend(_time_conflicts(placement, problem.settings))
         subject_id = _subject_id(placement, subjects)
         conflicts.extend(
@@ -693,7 +704,9 @@ def validate_schedule(
     for workload in problem.workloads:
         entries = by_workload[workload.id]
         expected, actual = workload.occurrences_per_cycle, len(entries)
-        if actual > expected or (complete and actual < expected):
+        if actual > expected or (
+            not partial_assignment and actual + len(possible[workload.id]) < expected
+        ):
             conflicts.append(
                 _conflict(
                     "WORKLOAD_OCCURRENCES",
@@ -705,7 +718,9 @@ def validate_schedule(
                 )
             )
     conflicts.extend(_overlap_conflicts(placements, problem, teacher_names))
-    conflicts.extend(_extra_conflicts(problem, placements, by_workload, complete, partial_assignment))
+    conflicts.extend(
+        _extra_conflicts(problem, placements, by_workload, possible, partial_assignment)
+    )
     unique = {
         (conflict.code, conflict.entry_ids, repr(sorted(conflict.details.items()))): conflict
         for conflict in conflicts

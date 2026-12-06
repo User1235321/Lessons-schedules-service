@@ -31,9 +31,14 @@ class ImportedEntry(BaseModel):
     room_name: str | None = None
     teachers: list[TeacherAssignmentRequest] = Field(default_factory=list)
 
+    room_assignment_known: bool = False
+    teacher_assignments_known: bool = False
+
     def to_entry(self, entry_id: ScheduleEntryId | None = None) -> ScheduleEntry:
         return ScheduleEntry(
             id=entry_id if entry_id is not None else ScheduleEntryId(uuid4()),
+            room_assignment_known=self.room_assignment_known,
+            teacher_assignments_known=self.teacher_assignments_known,
             week=self.week,
             weekday=self.weekday,
             start_time=self.start_time,
@@ -61,7 +66,10 @@ def parse_schedule(
         if not isinstance(raw, dict):
             issues.append(ImportIssue(index, None, "Ожидается строка с полями занятия"))
             continue
-        values = {k: v for k, v in mapped_columns(raw, mapping).items() if v not in ("", None)}
+        columns = mapped_columns(raw, mapping)
+        values = {k: v for k, v in columns.items() if v not in ("", None)}
+        values.setdefault("room_assignment_known", bool({"room_id", "room_name"} & columns.keys()))
+        values.setdefault("teacher_assignments_known", "teachers" in columns)
         try:
             if isinstance(values.get("teachers"), str):
                 values["teachers"] = parse_nested_json(values["teachers"], "teachers")

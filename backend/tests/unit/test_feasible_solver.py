@@ -547,3 +547,11 @@ def test_extra_constraints_with_and_without_active_criteria() -> None:
     )
     assert result.status is SolverStatus.SOLVED
     assert result.variants[0].criterion_scores[0].value == 0
+
+
+def test_empty_candidate_set_identifies_workload_without_extra_constraints():
+    data = problem(teachers=(teacher(availability=(window(week="EVEN"),)),))
+    result = FeasibleScheduleSolver().solve(data, ResultOptions(), RecordingControl())
+    assert result.status is SolverStatus.INFEASIBLE
+    assert result.diagnostics[0].workload_ids == (WORKLOAD,)
+    assert "времени" in result.diagnostics[0].message

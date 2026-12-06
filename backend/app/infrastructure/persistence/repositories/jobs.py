@@ -2,7 +2,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer
 
-from app.domain.scheduling.job import Job
+from app.domain.scheduling.job import Job, JobStatus
 from app.domain.scheduling.problem import ScheduleProblem
 from app.domain.shared.errors import AlreadyExists, NotFound
 from app.domain.shared.ids import JobId, ProjectId, UserId
@@ -65,6 +65,17 @@ class SqlJobRepository:
         )
         return job_to_domain(row) if row else None
 
+    def lock_running_for_result(self, project_id: ProjectId, job_id: JobId) -> bool:
+        return self._session.scalar(
+            select(JobRow.id)
+            .where(
+                JobRow.id == job_id,
+                JobRow.project_id == project_id,
+                JobRow.status == JobStatus.RUNNING.value,
+            )
+            .with_for_update(read=True, key_share=True)
+        ) is not None
+
     def get_owned(self, job_id: JobId, owner_id: UserId) -> Job | None:
         return self._get_owned(job_id, owner_id, for_update=False)
 
@@ -79,7 +90,9 @@ class SqlJobRepository:
             .where(JobRow.id == job_id, ProjectRow.owner_id == owner_id)
         )
         if for_update:
-            query = query.with_for_update(of=JobRow)
+            # NO KEY UPDATE позволяет запросить отмену, пока Worker пишет варианты
+            # и удерживает KEY SHARE для внешних ключей.
+            query = query.with_for_update(of=JobRow, key_share=True)
         row = self._session.scalar(query)
         return job_to_domain(row, include_input=False) if row else None
 

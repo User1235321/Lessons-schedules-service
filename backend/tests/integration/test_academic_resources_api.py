@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.api_calls import created, new_project, sign_in
+from tests.api_calls import assert_schema_error, created, new_project, sign_in
 
 
 def path(project_id: str, resource: str) -> str:
@@ -230,6 +230,37 @@ def test_workloads_support_all_targets_formats_and_duration(api: TestClient) -> 
     assert cleared.status_code == 200
     assert cleared.json()["duration_minutes"] is None
     assert api.delete(f"{endpoint}/{third['id']}", headers=user).status_code == 204
+
+
+def test_group_patch_keeps_workload_reference_to_nested_subgroup(api: TestClient) -> None:
+    user = sign_in(api)
+    project_id = new_project(api, user)
+    physics = subject(api, user, project_id)
+    students = created(
+        api,
+        path(project_id, "groups"),
+        user,
+        {
+            "name": "301",
+            "student_count": 20,
+            "subgroups": [{"name": "301-1", "student_count": 10}],
+        },
+    )
+    subgroup = students["subgroups"][0]
+    workloads = path(project_id, "workloads")
+    workload = created(
+        api, workloads, user, workload_payload(physics["id"], "subgroup_id", subgroup["id"])
+    )
+    group_url = f"{path(project_id, 'groups')}/{students['id']}"
+
+    rejected = api.patch(group_url, json={"name": "302", "subgroups": []}, headers=user)
+
+    assert_schema_error(rejected, "subgroups", "Extra inputs are not permitted")
+    assert api.get(group_url, headers=user).json() == students
+    updated = api.patch(group_url, json={"name": "302"}, headers=user)
+    assert updated.status_code == 200
+    assert updated.json() == students | {"name": "302"}
+    assert api.get(f"{workloads}/{workload['id']}", headers=user).json() == workload
 
 
 def test_workloads_reject_invalid_numbers_targets_and_references(api: TestClient) -> None:

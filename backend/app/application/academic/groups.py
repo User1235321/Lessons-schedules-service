@@ -12,6 +12,13 @@ from app.domain.shared.week import WeeklyInterval
 
 
 @dataclass(frozen=True)
+class SubgroupDraft:
+    name: str
+    student_count: int
+    availability: tuple[WeeklyInterval, ...]
+
+
+@dataclass(frozen=True)
 class SubgroupInGroup:
     """Подгруппа вместе с id своей группы: так её отдаёт API подгрупп."""
 
@@ -29,8 +36,6 @@ def _subgroup_not_found(subgroup_id: SubgroupId) -> NotFound:
 
 @dataclass(frozen=True)
 class CreateGroup:
-    """Новая группа без подгрупп: подгруппы добавляются отдельно."""
-
     uow: UnitOfWork
     clock: Clock
     ids: IdGenerator
@@ -42,15 +47,32 @@ class CreateGroup:
         name: str,
         student_count: int,
         availability: tuple[WeeklyInterval, ...] = (),
+        subgroups: tuple[SubgroupDraft, ...] = (),
     ) -> StudentGroup:
         with self.uow:
             project = owned_project(self.uow, project_id, user_id)
+            group_id = GroupId(self.ids.new_id())
+            created_subgroups = []
+            for index, draft in enumerate(subgroups):
+                try:
+                    subgroup = Subgroup(
+                        id=SubgroupId(self.ids.new_id()),
+                        name=draft.name,
+                        student_count=draft.student_count,
+                        availability=draft.availability,
+                    )
+                except InvalidValue as error:
+                    raise InvalidValue(
+                        error.message, field=f"subgroups.{index}.{error.field}"
+                    ) from error
+                created_subgroups.append(subgroup)
             group = StudentGroup(
-                id=GroupId(self.ids.new_id()),
+                id=group_id,
                 project_id=project.id,
                 name=name,
                 student_count=student_count,
                 availability=availability,
+                subgroups=tuple(created_subgroups),
             )
             self.uow.groups.add(group)
             project_data_changed(self.uow, project, self.clock.now())

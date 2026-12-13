@@ -1,6 +1,7 @@
 from typing import Any
 
 from fastapi.testclient import TestClient
+from httpx2 import Response
 
 
 def sign_in(api: TestClient, email: str = "ivan@mail.ru") -> dict[str, str]:
@@ -21,3 +22,10 @@ def created(
     response = api.post(path, json=body, headers=user)
     assert response.status_code == 201, response.json()
     return response.json()
+
+
+def assert_schema_error(response: Response, field: str, reason: str) -> None:
+    assert response.status_code == 422, response.json()
+    body = response.json()
+    assert body["code"] == "VALIDATION_ERROR"
+    assert body["details"]["fields"] == [{"field": field, "reason": reason}]

@@ -22,7 +22,12 @@ def create_group(
     project_id: UUID, body: GroupRequest, user_id: CurrentUserDep, use_cases: UseCasesDep
 ) -> GroupResponse:
     group = use_cases.create_group().execute(
-        user_id, ProjectId(project_id), body.name, body.student_count, body.to_availability()
+        user_id,
+        ProjectId(project_id),
+        body.name,
+        body.student_count,
+        body.to_availability(),
+        body.to_subgroups(),
     )
     return GroupResponse.of(group)
 

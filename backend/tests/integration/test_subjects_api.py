@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.api_calls import created, new_project, sign_in
+from tests.api_calls import assert_schema_error, created, new_project, sign_in
 from tests.fakes import FakeClock
 
 COLLECTIONS = ("subjects", "teachers", "groups", "subgroups")
@@ -57,6 +57,23 @@ def test_subject_name_is_required_and_unique(api: TestClient) -> None:  # F_Vali
     assert taken.status_code == 409
     assert taken.json()["code"] == "SUBJECT_NAME_TAKEN"
     assert taken.json()["details"] == {"field": "name"}
+
+
+def test_subject_writes_reject_unknown_fields(api: TestClient) -> None:
+    user = sign_in(api)
+    path = f"/projects/{new_project(api, user)}/subjects"
+    subject = created(api, path, user, {"name": "Физика"})
+    body = {"name": "Химия", "unexpected": True}
+
+    assert_schema_error(
+        api.post(path, json=body, headers=user), "unexpected", "Extra inputs are not permitted"
+    )
+    assert_schema_error(
+        api.patch(f"{path}/{subject['id']}", json=body, headers=user),
+        "unexpected",
+        "Extra inputs are not permitted",
+    )
+    assert api.get(path, headers=user).json() == [subject]
 
 
 def test_subject_in_use_is_not_deleted(api: TestClient) -> None:

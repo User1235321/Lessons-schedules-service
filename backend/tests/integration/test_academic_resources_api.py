@@ -5,6 +5,8 @@ from fastapi.testclient import TestClient
 
 from tests.api_calls import created, new_project, sign_in
 
+MAX_INTEGER = 2**31 - 1
+
 
 def path(project_id: str, resource: str) -> str:
     return f"/projects/{project_id}/{resource}"
@@ -89,9 +91,6 @@ def test_rooms_reject_invalid_values_and_duplicate_names(api: TestClient) -> Non
     created(api, endpoint, user, room_payload())
 
     duplicate = api.post(endpoint, json={**room_payload(), "name": "аУдИтОрИя 1"}, headers=user)
-    invalid_capacity = api.post(
-        endpoint, json={**room_payload(), "capacity": 0}, headers=user
-    )
     invalid_interval = api.post(
         endpoint,
         json={
@@ -121,8 +120,6 @@ def test_rooms_reject_invalid_values_and_duplicate_names(api: TestClient) -> Non
 
     assert duplicate.status_code == 409
     assert duplicate.json()["code"] == "ROOM_NAME_TAKEN"
-    assert invalid_capacity.status_code == 422
-    assert invalid_capacity.json()["details"]["field"] == "capacity"
     assert invalid_interval.status_code == 422
     assert invalid_interval.json()["details"]["field"] == "availability.0.end_time"
     assert invalid_capabilities.status_code == 422
@@ -224,32 +221,119 @@ def test_workloads_support_all_targets_formats_and_duration(api: TestClient) -> 
     assert updated.json()["subgroup_id"] == subgroup["id"]
     assert updated.json()["duration_minutes"] == 90
 
+    omitted = api.patch(
+        f"{endpoint}/{first['id']}", json={"lesson_format": "REMOTE"}, headers=user
+    )
+    assert omitted.status_code == 200
+    assert api.get(f"{endpoint}/{first['id']}", headers=user).json()["duration_minutes"] == 90
+
     cleared = api.patch(
         f"{endpoint}/{first['id']}", json={"duration_minutes": None}, headers=user
     )
     assert cleared.status_code == 200
     assert cleared.json()["duration_minutes"] is None
+    assert api.get(f"{endpoint}/{first['id']}", headers=user).json() == cleared.json()
     assert api.delete(f"{endpoint}/{third['id']}", headers=user).status_code == 204
 
 
-def test_workloads_reject_invalid_numbers_targets_and_references(api: TestClient) -> None:
+@pytest.mark.parametrize(
+    ("resource", "field"),
+    [
+        ("rooms", "capacity"),
+        ("workloads", "occurrences_per_cycle"),
+        ("workloads", "duration_minutes"),
+        ("workloads", "required_teacher_count"),
+    ],
+)
+def test_academic_resources_respect_integer_bounds(
+    api: TestClient, resource: str, field: str
+) -> None:
+    user = sign_in(api)
+    project_id = new_project(api, user)
+    endpoint = path(project_id, resource)
+    if resource == "rooms":
+        body = room_payload()
+        other_values = {"name": "Аудитория 2"}
+        patch_values = {"name": "Аудитория 3"}
+    else:
+        physics = subject(api, user, project_id)
+        students = group(api, user, project_id, "301")
+        body = workload_payload(physics["id"], "group_id", students["id"]) | {"lesson_type": "LAB"}
+        other_values = {}
+        patch_values = {"lesson_format": "REMOTE"}
+
+    smallest = created(api, endpoint, user, body | {field: 1})
+    largest = created(api, endpoint, user, body | other_values | {field: MAX_INTEGER})
+    url = f"{endpoint}/{smallest['id']}"
+    assert smallest[field] == 1
+    assert largest[field] == MAX_INTEGER
+    assert api.get(url, headers=user).json() == smallest
+    assert api.get(f"{endpoint}/{largest['id']}", headers=user).json() == largest
+
+    for value in (MAX_INTEGER, 1):
+        updated = api.patch(url, json={field: value}, headers=user)
+        assert updated.status_code == 200
+        assert updated.json()[field] == value
+        assert api.get(url, headers=user).json() == updated.json()
+
+    for value, reason in (
+        (0, "Input should be greater than or equal to 1"),
+        (MAX_INTEGER + 1, "Input should be less than or equal to 2147483647"),
+    ):
+        rejected_post = api.post(endpoint, json=body | patch_values | {field: value}, headers=user)
+        rejected_patch = api.patch(url, json=patch_values | {field: value}, headers=user)
+        for response in (rejected_post, rejected_patch):
+            assert response.status_code == 422
+            assert response.json()["details"]["fields"] == [{"field": field, "reason": reason}]
+        assert api.get(url, headers=user).json() == updated.json()
+    assert len(api.get(endpoint, headers=user).json()) == 2
+
+
+@pytest.mark.parametrize("lesson_type", ["LECTURE", "PRACTICE"])
+def test_only_lab_can_require_multiple_teachers(api: TestClient, lesson_type: str) -> None:
+    user = sign_in(api)
+    project_id = new_project(api, user)
+    physics = subject(api, user, project_id)
+    students = group(api, user, project_id, "301")
+    endpoint = path(project_id, "workloads")
+    body = workload_payload(physics["id"], "group_id", students["id"]) | {"lesson_type": lesson_type}
+    single = created(api, endpoint, user, body)
+    url = f"{endpoint}/{single['id']}"
+    assert api.get(url, headers=user).json()["required_teacher_count"] == 1
+
+    for response in (
+        api.post(endpoint, json=body | {"required_teacher_count": 2}, headers=user),
+        api.patch(url, json={"required_teacher_count": 2}, headers=user),
+    ):
+        assert response.status_code == 422
+        assert response.json()["details"] == {"field": "required_teacher_count"}
+        assert response.json()["message"] == "На лекции и практике ровно один преподаватель"
+    assert api.get(url, headers=user).json() == single
+
+    lab = created(api, endpoint, user, body | {"lesson_type": "LAB", "required_teacher_count": 2})
+    lab_url = f"{endpoint}/{lab['id']}"
+    rejected = api.patch(lab_url, json={"lesson_type": lesson_type}, headers=user)
+    assert rejected.status_code == 422
+    assert rejected.json()["details"] == {"field": "required_teacher_count"}
+    assert api.get(lab_url, headers=user).json() == lab
+
+    changed = api.patch(
+        lab_url, json={"lesson_type": lesson_type, "required_teacher_count": 1}, headers=user
+    )
+    assert changed.status_code == 200
+    assert api.get(lab_url, headers=user).json() == lab | {
+        "lesson_type": lesson_type,
+        "required_teacher_count": 1,
+    }
+
+
+def test_workloads_reject_invalid_targets_and_references(api: TestClient) -> None:
     user = sign_in(api)
     project_id = new_project(api, user)
     physics = subject(api, user, project_id)
     students = group(api, user, project_id, "301")
     endpoint = path(project_id, "workloads")
     body = workload_payload(physics["id"], "group_id", students["id"])
-
-    invalid_counts = [
-        {"occurrences_per_cycle": 0},
-        {"duration_minutes": -1},
-        {"required_teacher_count": 0},
-        {"required_teacher_count": 2},
-    ]
-    for changes in invalid_counts:
-        response = api.post(endpoint, json={**body, **changes}, headers=user)
-        assert response.status_code == 422
-        assert response.json()["details"]["field"] in changes
 
     conflicting = api.post(
         endpoint, json={**body, "stream_id": str(uuid4())}, headers=user

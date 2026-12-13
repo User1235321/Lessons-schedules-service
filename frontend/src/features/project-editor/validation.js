@@ -11,15 +11,15 @@ export function validateName(name, missing) {
   return null;
 }
 
-export const MAX_STUDENT_COUNT = 2 ** 31 - 1;
+export const MAX_INTEGER = 2 ** 31 - 1;
 
 export function validatePositiveInteger(value, invalidMessage) {
   const text = String(value).trim();
   if (!/^\d+$/.test(text) || Number(text) <= 0) {
     return invalidMessage;
   }
-  if (Number(text) > MAX_STUDENT_COUNT) {
-    return "Слишком большое число";
+  if (Number(text) > MAX_INTEGER) {
+    return `Укажите целое число от 1 до ${MAX_INTEGER}`;
   }
   return null;
 }

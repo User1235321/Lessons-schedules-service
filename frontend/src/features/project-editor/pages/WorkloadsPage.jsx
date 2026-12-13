@@ -30,8 +30,8 @@ export default function WorkloadsPage() {
   }
 
   const targets = targetOptions({ groups: groups.items, streams: streams.items });
-  const individualDuration = project.duration_mode?.type === "INDIVIDUAL";
-  const projectDuration = project.duration_mode?.duration_minutes ?? null;
+  const individualDuration = project.duration_mode === "INDIVIDUAL";
+  const projectDuration = project.duration_minutes;
   const subjectName = (id) => subjects.items.find((subject) => subject.id === id)?.name ?? "—";
 
   return (

@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { DEFAULT_SETTINGS, findHeading, renderRoute, TEST_PROJECTS } from "./renderRoute.jsx";
@@ -115,7 +115,38 @@ describe("ProjectSettingsPage", () => {
     expect(savedPayload(fetchMock).duration_minutes).toBe(90);
   });
 
-  it("omits inactive parameters when switching modes", async () => {
+  it("checks both minute limits and sends the accepted values as numbers", async () => {
+    const { user, fetchMock } = await openSettings();
+    await user.click(screen.getByRole("radio", { name: "С минимальным временным шагом" }));
+    const inputs = [
+      screen.getByRole("spinbutton", { name: "Минимальный шаг, минут" }),
+      screen.getByRole("spinbutton", { name: "Длительность занятия, минут" })
+    ];
+    const save = screen.getByRole("button", { name: "Сохранить настройки" });
+    for (const input of inputs) {
+      fireEvent.change(input, { target: { value: "2147483648" } });
+    }
+    await user.click(save);
+
+    expect(screen.getAllByText("Укажите целое число от 1 до 2147483647")).toHaveLength(2);
+    for (const input of inputs) expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(fetchMock.mock.calls.some(([, options]) => options?.method === "PATCH")).toBe(false);
+
+    for (const input of inputs) {
+      fireEvent.change(input, { target: { value: "2147483647" } });
+    }
+    await user.click(save);
+
+    expect(await screen.findByText("Настройки сохранены")).toBeTruthy();
+    expect(savedPayload(fetchMock)).toMatchObject({
+      time_mode: "STEP",
+      time_step_minutes: 2147483647,
+      duration_mode: "UNIFORM",
+      duration_minutes: 2147483647
+    });
+  });
+
+  it("clears inactive parameters even when the previous input exceeded the limit", async () => {
     const project = {
       ...TEST_PROJECTS[0],
       time_mode: "STEP",
@@ -125,6 +156,10 @@ describe("ProjectSettingsPage", () => {
     };
     const { user, fetchMock } = await openSettings({ projects: [project] });
 
+    for (const label of ["Минимальный шаг, минут", "Длительность занятия, минут"]) {
+      const input = screen.getByRole("spinbutton", { name: label });
+      fireEvent.change(input, { target: { value: "2147483648" } });
+    }
     await user.click(screen.getByRole("radio", { name: "Только в начале часа" }));
     await user.click(
       screen.getByRole("radio", { name: "Индивидуальная для каждого элемента нагрузки" })
@@ -158,16 +193,27 @@ describe("ProjectSettingsPage", () => {
     expect(screen.getByRole("spinbutton", { name: "Длительность занятия, минут" }).value).toBe("75");
   });
 
-  it("shows API validation errors without claiming success", async () => {
+  it.each([
+    {
+      code: "INVALID_VALUE",
+      message: "Укажите положительный шаг",
+      details: { field: "time_step_minutes" },
+      reason: "Укажите положительный шаг"
+    },
+    {
+      code: "VALIDATION_ERROR",
+      message: "Проверьте введённые данные",
+      details: { fields: [
+        { field: "time_step_minutes", reason: "Input should be less than or equal to 2147483647" }
+      ] },
+      reason: "Input should be less than or equal to 2147483647"
+    }
+  ])("shows $code in the affected field without claiming success", async ({ reason, ...body }) => {
     const { user, fetchMock } = await openSettings();
     const respond = fetchMock.getMockImplementation();
     fetchMock.mockImplementation(async (url, options) => {
       if (url === "/api/projects/42" && options?.method === "PATCH") {
-        return new Response(JSON.stringify({
-          code: "INVALID_VALUE",
-          message: "Укажите положительный шаг",
-          details: { field: "time_step_minutes" }
-        }), { status: 422 });
+        return new Response(JSON.stringify(body), { status: 422 });
       }
       return respond(url, options);
     });
@@ -176,7 +222,7 @@ describe("ProjectSettingsPage", () => {
     await user.type(screen.getByRole("spinbutton", { name: "Минимальный шаг, минут" }), "30");
     await user.click(screen.getByRole("button", { name: "Сохранить настройки" }));
 
-    expect(await screen.findByText("Укажите положительный шаг")).toBeTruthy();
+    expect(await screen.findByText(reason)).toBeTruthy();
     expect(screen.queryByText("Настройки сохранены")).toBeNull();
 
     fetchMock.mockImplementation(respond);

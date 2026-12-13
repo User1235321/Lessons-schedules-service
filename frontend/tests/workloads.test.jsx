@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { renderRoute, TEST_PROJECTS } from "./renderRoute.jsx";
@@ -30,11 +30,12 @@ const LECTURE = {
   required_teacher_count: 1
 };
 
-const UNIFORM = { type: "UNIFORM", duration_minutes: 100 };
-const INDIVIDUAL = { type: "INDIVIDUAL", duration_minutes: null };
-
-function openWorkloads({ workloads = [LECTURE], durationMode = UNIFORM } = {}) {
-  const projects = TEST_PROJECTS.map((project) => ({ ...project, duration_mode: durationMode }));
+function openWorkloads({ workloads = [LECTURE], durationMode = "UNIFORM" } = {}) {
+  const projects = TEST_PROJECTS.map((project) => ({
+    ...project,
+    duration_mode: durationMode,
+    duration_minutes: durationMode === "UNIFORM" ? 100 : null
+  }));
   return renderRoute("/projects/42/workloads", undefined, {
     projects,
     resources: { subjects: SUBJECTS, groups: GROUPS, streams: STREAMS, workloads }
@@ -123,7 +124,7 @@ describe("Workloads section", () => {
   });
 
   it("asks for a duration in the individual duration mode (F_Data_3)", async () => {
-    const { user, fetchMock } = openWorkloads({ durationMode: INDIVIDUAL });
+    const { user, fetchMock } = openWorkloads({ durationMode: "INDIVIDUAL" });
     const list = await table();
     expect(within(list).getByText("не задана")).toBeTruthy();
 
@@ -139,6 +140,69 @@ describe("Workloads section", () => {
     const [url, init] = fetchMock.mock.calls.find(isWorkloadWrite);
     expect(url).toBe("/api/projects/42/workloads/w1");
     expect(JSON.parse(init.body)).toMatchObject({ duration_minutes: 90, required_teacher_count: 1 });
+  });
+
+  it("checks all three active numeric limits and sends their maxima for an individual-duration lab", async () => {
+    const { user, fetchMock } = openWorkloads({ workloads: [], durationMode: "INDIVIDUAL" });
+    const dialog = within(await openAddDialog(user));
+    await user.selectOptions(dialog.getByLabelText("Тип занятия"), "LAB");
+    const inputs = [
+      dialog.getByLabelText("Занятий за двухнедельный цикл"),
+      dialog.getByLabelText("Длительность, минут"),
+      dialog.getByLabelText("Число преподавателей")
+    ];
+    const submit = dialog.getByRole("button", { name: "Добавить" });
+    for (const input of inputs) {
+      fireEvent.change(input, { target: { value: "2147483648" } });
+    }
+    await user.click(submit);
+
+    expect(dialog.getAllByText("Укажите целое число от 1 до 2147483647")).toHaveLength(3);
+    for (const input of inputs) expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(fetchMock.mock.calls.some(isWorkloadWrite)).toBe(false);
+
+    for (const input of inputs) {
+      fireEvent.change(input, { target: { value: "2147483647" } });
+    }
+    await user.click(submit);
+
+    const [, init] = await waitFor(() => {
+      const write = fetchMock.mock.calls.find(isWorkloadWrite);
+      expect(write).toBeDefined();
+      return write;
+    });
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body)).toMatchObject({
+      lesson_type: "LAB",
+      occurrences_per_cycle: 2147483647,
+      duration_minutes: 2147483647,
+      required_teacher_count: 2147483647
+    });
+  });
+
+  it("keeps the stored duration in uniform mode and sends one teacher when switching to practice", async () => {
+    const lab = { ...LECTURE, lesson_type: "LAB", duration_minutes: 75, required_teacher_count: 2 };
+    const { user, fetchMock } = openWorkloads({ workloads: [lab] });
+    const list = await table();
+    await user.click(within(list).getByRole("button", { name: "Изменить: Математика, Поток 301 + 302" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Изменить нагрузку" }));
+    expect(dialog.queryByLabelText("Длительность, минут")).toBeNull();
+
+    const teachers = dialog.getByLabelText("Число преподавателей");
+    fireEvent.change(teachers, { target: { value: "2147483648" } });
+    await user.selectOptions(dialog.getByLabelText("Тип занятия"), "PRACTICE");
+    expect(dialog.queryByLabelText("Число преподавателей")).toBeNull();
+    await user.click(dialog.getByRole("button", { name: "Сохранить" }));
+
+    const [, init] = await waitFor(() => {
+      const write = fetchMock.mock.calls.find(isWorkloadWrite);
+      expect(write).toBeDefined();
+      return write;
+    });
+    const payload = JSON.parse(init.body);
+    expect(init.method).toBe("PATCH");
+    expect(payload).toMatchObject({ lesson_type: "PRACTICE", required_teacher_count: 1 });
+    expect(payload).not.toHaveProperty("duration_minutes");
   });
 
   it("moves an existing workload from a stream to a subgroup", async () => {

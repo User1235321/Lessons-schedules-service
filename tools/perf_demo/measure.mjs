@@ -2,9 +2,11 @@ import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { projectPath, seed } from "./seed.mjs";
+import { installReadiness, measuredClick, readyLink, uiOperations } from "./ui.mjs";
 
 const directory = process.env.PERF_DEMO_DIR;
 const { chromium } = createRequire(join(directory, "package.json"))("playwright-core");
@@ -53,122 +55,27 @@ async function events(jobId) {
 }
 
 const record = async (row) => appendFile(resultPath, JSON.stringify(row) + "\n");
-const tab = (page, name) => page.getByRole("tab", { name, exact: true });
 const button = (page, name) => page.getByRole("button", { name, exact: true });
-const link = (page, name) => page.getByRole("link", { name, exact: true }).first();
-const readyLink = (id) => `a[href="/projects/${id}"]`;
-const scheduleLink = (project, schedule) => `a[href="${projectPath(project, "schedules/" + schedule)}"]`;
 
-async function measuredClick(locator, expected) {
-  await locator.evaluate((element, requirements) => {
-    window.demoMeasurement = null;
-    element.addEventListener("click", (event) => {
-      const click = performance.now();
-      const started = performance.timeOrigin + click;
-      if (!event.isTrusted) return;
-      if (requirements.length === 0) {
-        window.demoMeasurement = { started };
-        return;
-      }
-      const matches = ({ selector, text, count = 1 }) =>
-        [...document.querySelectorAll(selector)].filter((item) =>
-          item.getClientRects().length && getComputedStyle(item).visibility === "visible" &&
-          !item.matches("[disabled], [aria-disabled='true']") &&
-          (!text || item.textContent.trim().includes(text))
-        ).length >= count;
-      function frame() {
-        if (requirements.every(matches)) {
-          requestAnimationFrame(() => {
-            if (requirements.every(matches)) window.demoMeasurement = {
-              started, elapsed: performance.now() - click
-            };
-            else requestAnimationFrame(frame);
-          });
-        } else if (performance.now() - click < 10000) requestAnimationFrame(frame);
-      }
-      requestAnimationFrame(frame);
-    }, { capture: true, once: true });
-  }, expected);
-  await locator.click();
-  const page = locator.page();
-  await page.waitForFunction(() => window.demoMeasurement !== null, { }, { timeout: 10000 });
-  return page.evaluate(() => window.demoMeasurement);
-}
-
-async function uiSeries(page, data) {
-  const { active, schedules } = data;
-  const list = [
-    { selector: 'ul[aria-label="Проекты"] a', count: 12 },
-    { selector: readyLink(active.id), text: active.name }
-  ];
-  const inProject = async () => {
-    if (!(await page.getByRole("tab", { name: "Дисциплины" }).count())) {
-      await page.locator(readyLink(active.id)).click();
-    }
-    await tab(page, "Дисциплины").waitFor();
-  };
-  const uiTests = [{
-    key: "projects",
-    setup: inProject,
-    click: () => link(page, "Мои проекты"),
-    ready: list
-  }];
-  const sections = [
-    ["Дисциплины", "Demo subject 0", 12],
-    ["Преподаватели", "Demo teacher 0", 12],
-    ["Аудитории", "Demo room 0", 6],
-    ["Группы", "Demo group 0", 12],
-    ["Нагрузка", "Demo subject 0", 12],
-    ["Расписания", null, 4]
-  ];
-  for (const [label, sample, count] of sections) {
-    uiTests.push({
-      key: `section:${label}`,
-      setup: async () => {
-        await inProject();
-        await tab(page, "Настройки").click();
-        await page.locator("input[type=checkbox]").first().waitFor();
-      },
-      click: () => tab(page, label),
-      ready: sample ? [
-        { selector: "main tbody tr", count },
-        { selector: "main tbody tr td", text: sample },
-        { selector: "main button:not([role=tab])", text: "Добавить" }
-      ] : [
-        { selector: `a[href^="/projects/${active.id}/schedules/"]`, count },
-        { selector: scheduleLink(active.id, schedules[0]) }
-      ]
-    });
-  }
-  uiTests.push({
-    key: "saved_schedule",
-    setup: async () => {
-      await inProject();
-      await tab(page, "Расписания").click();
-      await page.locator(scheduleLink(active.id, schedules[0])).waitFor();
-    },
-    click: () => page.locator(scheduleLink(active.id, schedules[0])),
-    ready: [
-      { selector: 'table[aria-label="Занятия выбранной недели"] tbody tr', count: 60 },
-      { selector: 'table[aria-label="Занятия выбранной недели"] td', text: "Demo lesson 000" },
-      { selector: "button", text: "Чётная неделя" }
-    ]
-  });
+export async function uiSeries(page, data) {
+  const uiTests = uiOperations(page, data);
   for (const item of uiTests) {
     for (let index = -3; index < repeatsUi; index++) {
       const row = { suite: "ui", operation: item.key, warmup: index < 0, attempt: index + 4 };
+      let failure;
       try {
         await item.setup();
         Object.assign(row, await measuredClick(item.click(), item.ready));
       } catch (error) {
+        failure = error;
         row.error = error.message;
       }
       await record(row);
-      if (row.error) {
+      if (failure) {
         console.error(item.key, row.error);
+        if (smoke) throw failure;
         await page.goto(frontend + "/projects");
-        await page.locator(readyLink(active.id)).waitFor();
-        if (smoke) throw new Error(row.error);
+        await page.locator(readyLink(data.active.id)).waitFor();
       }
     }
     console.log("ui", item.key);
@@ -214,7 +121,7 @@ async function cancellation(page, phase) {
       phaseAt = entered.ms;
       const http = page.waitForResponse((response) => response.url().endsWith(cancelPath))
         .then((response) => ({ status: response.status(), httpAt: Date.now() }));
-      ({ started } = await measuredClick(button(page, "Отменить расчёт"), []));
+      ({ started } = await measuredClick(button(page, "Отменить расчёт")));
       if (phase === "lock_wait" || phase === "save_result") {
         await until("observed SQL lock or Redis flag", async () => {
           const rows = await events(jobId);
@@ -269,33 +176,36 @@ async function cancellationSeries(page, data) {
   }
 }
 
-const executablePath = process.env.PERF_CHROME ??
-  "C:/Program Files/Google/Chrome/Application/chrome.exe";
-await writeFile(resultPath, "");
-const user = await request("/auth/register", { data: { email, password } });
-token = user.access_token;
-const data = await seed(request);
-const browser = await chromium.launch({ executablePath, headless: true });
-try {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  page.setDefaultTimeout(10000);
-  await page.goto(frontend + "/login");
-  await page.getByLabel("Электронная почта").fill(email);
-  await page.getByLabel("Пароль", { exact: true }).fill(password);
-  await button(page, "Войти").click();
-  await page.locator(readyLink(data.active.id)).waitFor();
-  const clockSamples = [];
-  for (let i = 0; i < 10; i++) {
-    const send = Date.now();
-    const browserMs = await page.evaluate(() => performance.timeOrigin + performance.now());
-    clockSamples.push({ send, browserMs, receive: Date.now() });
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const executablePath = process.env.PERF_CHROME ??
+    "C:/Program Files/Google/Chrome/Application/chrome.exe";
+  await writeFile(resultPath, "");
+  const user = await request("/auth/register", { data: { email, password } });
+  token = user.access_token;
+  const data = await seed(request);
+  const browser = await chromium.launch({ executablePath, headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(10000);
+    await page.addInitScript(installReadiness);
+    await page.goto(frontend + "/login");
+    await page.getByLabel("Электронная почта").fill(email);
+    await page.getByLabel("Пароль", { exact: true }).fill(password);
+    await button(page, "Войти").click();
+    await page.locator(readyLink(data.active.id)).waitFor();
+    const clockSamples = [];
+    for (let i = 0; i < 10; i++) {
+      const send = Date.now();
+      const browserMs = await page.evaluate(() => performance.timeOrigin + performance.now());
+      clockSamples.push({ send, browserMs, receive: Date.now() });
+    }
+    await record({ suite: "metadata", chrome: browser.version(), node: process.version,
+      clockSamples, projects: 12, sections: 12, schedules: 4, lessons: 120, users: 1,
+      maxParallelCalculations: 1, uiRepeats: repeatsUi, cancelRepeats: repeatsCancel,
+      activeProject: data.active.id, workerProject: data.workerProject.id });
+    if (!process.argv.includes("--skip-ui")) await uiSeries(page, data);
+    if (!process.argv.includes("--skip-cancel")) await cancellationSeries(page, data);
+  } finally {
+    await browser.close();
   }
-  await record({ suite: "metadata", chrome: browser.version(), node: process.version,
-    clockSamples, projects: 12, sections: 12, schedules: 4, lessons: 120, users: 1,
-    maxParallelCalculations: 1, uiRepeats: repeatsUi, cancelRepeats: repeatsCancel,
-    activeProject: data.active.id, workerProject: data.workerProject.id });
-  if (!process.argv.includes("--skip-ui")) await uiSeries(page, data);
-  if (!process.argv.includes("--skip-cancel")) await cancellationSeries(page, data);
-} finally {
-  await browser.close();
 }

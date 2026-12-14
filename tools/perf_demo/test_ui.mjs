@@ -31,7 +31,7 @@ const data = await seed(async (path, { data, form }) => {
       schedule_id: id, job_id: null
     };
     responses.get(`/projects/${project}/files`).push(file);
-    return { file, imported_count: entries.length, schedule_ids: [id], errors: [], validation: null };
+    return { file, imported_count: entries.length, schedule_ids: [id], errors: [], validation: { status: "valid", conflicts: [] } };
   }
   const record = { ...data, id };
   if (path === "/projects") {

@@ -1,8 +1,9 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator
 
+from app.api.schemas.numbers import PositiveInteger32
 from app.application.projects.use_cases import SettingsChanges
 from app.domain.projects.project import Project
 from app.domain.projects.settings import DurationModeKind, TimeModeKind
@@ -15,9 +16,9 @@ class ProjectSettingsRequest(BaseModel):
     odd_week_days: list[Weekday] | None = None
     even_week_days: list[Weekday] | None = None
     time_mode: TimeModeKind | None = None
-    time_step_minutes: StrictInt | None = None
+    time_step_minutes: PositiveInteger32 | None = None
     duration_mode: DurationModeKind | None = None
-    duration_minutes: StrictInt | None = None
+    duration_minutes: PositiveInteger32 | None = None
 
     @field_validator("odd_week_days", "even_week_days", "time_mode", "duration_mode")
     @classmethod

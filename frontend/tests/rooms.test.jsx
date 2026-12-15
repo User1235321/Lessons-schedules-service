@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { renderRoute } from "./renderRoute.jsx";
@@ -65,6 +65,34 @@ describe("Rooms section", () => {
     expect(within(dialog).getByText("Нужна положительная вместимость")).toBeTruthy();
     expect(within(dialog).getByText("Добавьте хотя бы один промежуток")).toBeTruthy();
     expect(fetchMock.mock.calls.some(isRoomWrite)).toBe(false);
+  });
+
+  it("rejects capacity above the integer limit and sends the accepted maximum", async () => {
+    const { user, fetchMock } = openRooms();
+    const list = await table();
+    await user.click(within(list).getByRole("button", { name: "Изменить: 212" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Изменить аудиторию" }));
+    const capacity = dialog.getByLabelText("Вместимость");
+    const save = dialog.getByRole("button", { name: "Сохранить" });
+
+    fireEvent.change(capacity, { target: { value: "2147483648" } });
+    await user.click(save);
+
+    expect(dialog.getByText("Укажите целое число от 1 до 2147483647")).toBeTruthy();
+    expect(capacity.getAttribute("aria-invalid")).toBe("true");
+    expect(fetchMock.mock.calls.some(isRoomWrite)).toBe(false);
+
+    fireEvent.change(capacity, { target: { value: "2147483647" } });
+    await user.click(save);
+
+    const [url, init] = await waitFor(() => {
+      const write = fetchMock.mock.calls.find(isRoomWrite);
+      expect(write).toBeDefined();
+      return write;
+    });
+    expect(url).toBe("/api/projects/42/rooms/r1");
+    expect(init.method).toBe("PATCH");
+    expect(JSON.parse(init.body).capacity).toBe(2147483647);
   });
 
   it("offers allowed lessons only for specialized rooms and laboratories (F_Data_9)", async () => {

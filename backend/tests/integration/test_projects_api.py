@@ -25,6 +25,7 @@ CUSTOM = {
     "duration_minutes": None,
 }
 SETTINGS_FIELDS = tuple(DEFAULTS)
+MAX_INTEGER = 2**31 - 1
 
 
 def sign_in(api: TestClient, email: str = "ivan@mail.ru") -> dict[str, str]:
@@ -118,7 +119,6 @@ def test_project_needs_a_name(api: TestClient, name: str) -> None:  # F_Project_
     [
         ({"time_mode": "STEP"}, "time_step_minutes"),
         ({"time_mode": "HOUR_START", "time_step_minutes": 30}, "time_step_minutes"),
-        ({"duration_mode": "UNIFORM", "duration_minutes": 0}, "duration_minutes"),
         ({"duration_mode": "INDIVIDUAL", "duration_minutes": 30}, "duration_minutes"),
     ],
 )
@@ -129,6 +129,53 @@ def test_invalid_setting_names_its_json_path(
 
     assert response.status_code == 422
     assert response.json()["details"] == {"field": field}
+
+
+@pytest.mark.parametrize(
+    ("field", "mode"),
+    [
+        ("time_step_minutes", {"time_mode": "STEP"}),
+        ("duration_minutes", {"duration_mode": "UNIFORM"}),
+    ],
+)
+def test_project_minutes_respect_integer_bounds(
+    api: TestClient, field: str, mode: dict[str, str]
+) -> None:
+    user = sign_in(api)
+    first = create(api, user, **mode, **{field: 1})
+    largest = create(api, user, **mode, **{field: MAX_INTEGER})
+    path = f"/projects/{first['id']}"
+
+    assert first[field] == 1
+    assert largest[field] == MAX_INTEGER
+    assert api.get(path, headers=user).json() == first
+    assert api.get(f"/projects/{largest['id']}", headers=user).json() == largest
+
+    for value in (MAX_INTEGER, 1):
+        updated = api.patch(path, json={field: value}, headers=user)
+        assert updated.status_code == 200
+        assert updated.json()[field] == value
+        assert api.get(path, headers=user).json() == updated.json()
+
+    for value, reason in (
+        (-1, "Input should be greater than or equal to 1"),
+        (0, "Input should be greater than or equal to 1"),
+        (MAX_INTEGER + 1, "Input should be less than or equal to 2147483647"),
+        (True, "Input should be a valid integer"),
+        (False, "Input should be a valid integer"),
+        ("2", "Input should be a valid integer"),
+        (1.5, "Input should be a valid integer"),
+        (2.0, "Input should be a valid integer"),
+    ):
+        rejected_post = api.post(
+            "/projects", json={"name": "Новое имя", **mode, field: value}, headers=user
+        )
+        rejected_patch = api.patch(path, json={"name": "Новое имя", field: value}, headers=user)
+        for response in (rejected_post, rejected_patch):
+            assert response.status_code == 422
+            assert response.json()["details"]["fields"] == [{"field": field, "reason": reason}]
+        assert api.get(path, headers=user).json() == updated.json()
+    assert len(api.get("/projects", headers=user).json()) == 2
 
 
 def test_unknown_weekday_is_rejected(api: TestClient) -> None:
@@ -381,7 +428,7 @@ def test_invalid_step_patch_keeps_previous_settings(api: TestClient) -> None:
 
     response = api.patch(
         f"/projects/{created['id']}",
-        json={"time_mode": "STEP", "time_step_minutes": 0},
+        json={"time_mode": "STEP", "time_step_minutes": None},
         headers=user,
     )
 

@@ -87,11 +87,13 @@ export default function WorkloadDialog({
         lesson_type: values.lesson_type,
         lesson_format: values.format,
         occurrences_per_cycle: Number(values.occurrences_per_cycle),
-        duration_minutes: individualDuration
-          ? Number(values.duration_minutes)
-          : (item?.duration_minutes ?? null),
         required_teacher_count: values.lesson_type === "LAB" ? Number(values.required_teacher_count) : 1
       };
+      if (individualDuration) {
+        body.duration_minutes = Number(values.duration_minutes);
+      } else if (!item) {
+        body.duration_minutes = null;
+      }
       onSaved(item ? await api.update(item.id, body) : await api.create(body));
     }
   });

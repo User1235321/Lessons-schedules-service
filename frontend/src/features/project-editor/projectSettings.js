@@ -1,3 +1,5 @@
+import { validatePositiveInteger } from "./validation.js";
+
 export const WEEKDAYS = [
   { value: "MONDAY", label: "Пн" },
   { value: "TUESDAY", label: "Вт" },
@@ -19,20 +21,18 @@ export function createSettingsDraft(project) {
   };
 }
 
-function isPositiveMinutes(value) {
-  const minutes = value.trim();
-  return /^\d+$/.test(minutes) && Number.isSafeInteger(Number(minutes)) && Number(minutes) > 0;
-}
-
 export function validateSettingsDraft(draft) {
   const errors = {};
+  const invalidMinutes = "Укажите положительное целое число минут";
 
-  if (draft.timeMode === "STEP" && !isPositiveMinutes(draft.stepMinutes)) {
-    errors.stepMinutes = "Укажите положительное целое число минут";
+  if (draft.timeMode === "STEP") {
+    const error = validatePositiveInteger(draft.stepMinutes, invalidMinutes);
+    if (error) errors.stepMinutes = error;
   }
 
-  if (draft.durationMode === "UNIFORM" && !isPositiveMinutes(draft.durationMinutes)) {
-    errors.durationMinutes = "Укажите положительное целое число минут";
+  if (draft.durationMode === "UNIFORM") {
+    const error = validatePositiveInteger(draft.durationMinutes, invalidMinutes);
+    if (error) errors.durationMinutes = error;
   }
 
   return errors;

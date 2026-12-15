@@ -1,9 +1,10 @@
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.schemas.academic import IntervalSchema, intervals_to_domain
+from app.api.schemas.numbers import PositiveInteger32
 from app.application.academic.rooms import RoomChanges, RoomDraft
 from app.application.academic.streams import StreamChanges, StreamDraft
 from app.application.academic.workloads import WorkloadDraft
@@ -43,7 +44,7 @@ def _capabilities(items: list[RoomCapability]) -> tuple[Capability, ...]:
 
 class RoomRequest(ResourceSchema):
     name: str
-    capacity: int
+    capacity: PositiveInteger32
     room_type: RoomType
     availability: list[IntervalSchema]
     capabilities: list[RoomCapability] = Field(default_factory=list)
@@ -60,10 +61,17 @@ class RoomRequest(ResourceSchema):
 
 class RoomUpdateRequest(ResourceSchema):
     name: str | None = None
-    capacity: int | None = None
+    capacity: PositiveInteger32 | None = None
     room_type: RoomType | None = None
     availability: list[IntervalSchema] | None = None
     capabilities: list[RoomCapability] | None = None
+
+    @field_validator("capacity")
+    @classmethod
+    def reject_null_capacity(cls, value: int | None) -> int:
+        if value is None:
+            raise ValueError("Поле не может быть null")
+        return value
 
     def to_changes(self) -> RoomChanges:
         return RoomChanges(
@@ -148,9 +156,9 @@ class WorkloadRequest(ResourceSchema):
     subject_id: UUID
     lesson_type: LessonType
     lesson_format: LessonFormat
-    occurrences_per_cycle: int
-    duration_minutes: int | None = None
-    required_teacher_count: int
+    occurrences_per_cycle: PositiveInteger32
+    duration_minutes: PositiveInteger32 | None = None
+    required_teacher_count: PositiveInteger32
     group_id: UUID | None = None
     subgroup_id: UUID | None = None
     stream_id: UUID | None = None
@@ -177,9 +185,9 @@ class WorkloadUpdateRequest(ResourceSchema):
     subject_id: UUID | None = None
     lesson_type: LessonType | None = None
     lesson_format: LessonFormat | None = None
-    occurrences_per_cycle: int | None = None
-    duration_minutes: int | None = None
-    required_teacher_count: int | None = None
+    occurrences_per_cycle: PositiveInteger32 | None = None
+    duration_minutes: PositiveInteger32 | None = None
+    required_teacher_count: PositiveInteger32 | None = None
     group_id: UUID | None = None
     subgroup_id: UUID | None = None
     stream_id: UUID | None = None

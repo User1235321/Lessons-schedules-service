@@ -18,12 +18,14 @@ import {
 import { useOutletContext } from "react-router";
 
 import { projectsApi } from "../../projects/api.js";
+import { toFormErrors } from "../formErrors.js";
 import {
   createSettingsDraft,
   settingsPayload,
   validateSettingsDraft,
   WEEKDAYS
 } from "../projectSettings.js";
+import { MAX_INTEGER } from "../validation.js";
 
 const WEEKS = [
   { field: "oddWeekDays", label: "Нечётная неделя" },
@@ -75,14 +77,15 @@ export default function ProjectSettingsPage() {
       setDraft(createSettingsDraft(updated));
       setMessage({ severity: "success", text: "Настройки сохранены" });
     } catch (error) {
-      const field = API_FIELDS[error.details?.field];
-      if (field) {
-        setErrors({ [field]: error.message });
-      } else {
-        setMessage({
-          severity: "error",
-          text: error.message ?? "Не удалось сохранить настройки"
-        });
+      const { fields, form } = toFormErrors(error);
+      const fieldErrors = {};
+      for (const [field, draftField] of Object.entries(API_FIELDS)) {
+        if (fields[field]) fieldErrors[draftField] = fields[field];
+      }
+      setErrors(fieldErrors);
+      const mappedCount = Object.keys(fieldErrors).length;
+      if (mappedCount === 0 || mappedCount < Object.keys(fields).length) {
+        setMessage({ severity: "error", text: form });
       }
     } finally {
       setSaving(false);
@@ -154,7 +157,7 @@ export default function ProjectSettingsPage() {
                 onChange={(event) => changeField("stepMinutes", event.target.value)}
                 error={Boolean(errors.stepMinutes)}
                 helperText={errors.stepMinutes}
-                slotProps={{ htmlInput: { min: 1, step: 1 } }}
+                slotProps={{ htmlInput: { min: 1, max: MAX_INTEGER, step: 1 } }}
                 disabled={saving}
                 margin="dense"
                 sx={{ maxWidth: 280 }}
@@ -189,7 +192,7 @@ export default function ProjectSettingsPage() {
                 onChange={(event) => changeField("durationMinutes", event.target.value)}
                 error={Boolean(errors.durationMinutes)}
                 helperText={errors.durationMinutes}
-                slotProps={{ htmlInput: { min: 1, step: 1 } }}
+                slotProps={{ htmlInput: { min: 1, max: MAX_INTEGER, step: 1 } }}
                 disabled={saving}
                 margin="dense"
                 sx={{ maxWidth: 280 }}

@@ -11,7 +11,9 @@ from app.domain.files import StoredFile
 from app.domain.scheduling.problem import ScheduleProblem
 from app.domain.scheduling.schedule import Schedule, ScheduleConflict, ScheduleEntry, ScheduleSource
 from app.domain.scheduling.validation import WorkloadIndex, validate_schedule
-from app.domain.shared.ids import ProjectId, ScheduleId, UserId
+from app.domain.shared.ids import ProjectId, ScheduleEntryId, ScheduleId, UserId
+
+ScheduleEntryFactory = Callable[[ScheduleEntryId], ScheduleEntry]
 
 
 @dataclass(frozen=True)
@@ -84,7 +86,7 @@ class ImportSchedule:
         extension: str,
         content: bytes,
         content_type: str,
-        parse: Callable[[], tuple[list[ScheduleEntry], list[ImportIssue]]],
+        parse: Callable[[], tuple[list[ScheduleEntryFactory], list[ImportIssue]]],
     ) -> ImportResult:
         upload = Upload(filename, extension, content, content_type)
         file = SaveUpload(self.uow, self.storage, self.ids, self.clock).execute(
@@ -93,7 +95,10 @@ class ImportSchedule:
         with self.uow:
             project = owned_project(self.uow, project_id, user_id, for_update=True)
             lock_upload(self.uow, file)
-            entries, errors = parse()
+            entry_factories, errors = parse()
+            entries = [
+                make_entry(ScheduleEntryId(self.ids.new_id())) for make_entry in entry_factories
+            ]
             conflicts = []
             if entries:
                 problem = load_validation_data(self.uow, project)

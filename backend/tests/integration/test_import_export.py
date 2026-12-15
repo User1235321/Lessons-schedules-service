@@ -125,6 +125,91 @@ def test_schedule_formats_preserve_text_and_teachers_and_check_file_ownership(
     )
 
 
+@pytest.mark.parametrize("include_source_ids", [False, True], ids=["no-source-ids", "source-ids"])
+def test_schedule_import_persists_entry_ids_from_generator(
+    api, container, objects, monkeypatch, include_source_ids
+):
+    owner = sign_in(api)
+    project = new_project(api, owner)
+    base = f"/projects/{project}"
+    subject = created(api, base + "/subjects", owner, {"name": "Физика"})
+    teacher = created(
+        api,
+        base + "/teachers",
+        owner,
+        {
+            "full_name": "Петрова",
+            "capabilities": [{"subject_id": subject["id"], "lesson_type": "LECTURE"}],
+            "availability": [
+                {"week": "ODD", "weekday": "MONDAY", "start_time": "09:00", "end_time": "12:00"}
+            ],
+        },
+    )
+    shared = {"teacher_id": teacher["id"], "display_name": "Имя из файла"}
+    guest = {"display_name": "Приглашённый преподаватель"}
+    first = {
+        "week": "ODD",
+        "weekday": "MONDAY",
+        "start_time": "10:00",
+        "end_time": "11:40",
+        "subject_name": "Физика",
+        "teachers": [shared],
+    }
+    broken = first | {"subject_name": "Ошибочная строка", "end_time": "08:00"}
+    second = first | {
+        "start_time": "09:00",
+        "end_time": "10:40",
+        "subject_name": "Химия",
+        "teachers": [shared, guest],
+    }
+    if include_source_ids:
+        first["id"] = second["id"] = str(UUID(int=99))
+
+    file_id, first_id, second_id, schedule_id = (UUID(int=n) for n in range(1, 5))
+    scheduled_ids = iter((file_id, first_id, second_id, schedule_id))
+
+    class FixedIds:
+        def new_id(self) -> UUID:
+            return next(scheduled_ids)
+
+    monkeypatch.setattr(container, "ids", FixedIds())
+    response = upload(
+        api, owner, project, "SCHEDULE", "schedule.json", json.dumps([first, broken, second]).encode()
+    )
+
+    assert response.status_code == 200, response.text
+    imported = response.json()
+    assert imported["imported_count"] == 2
+    assert imported["errors"] == [
+        {"row": 2, "field": "end_time", "message": "Окончание должно быть позже начала"}
+    ]
+    assert imported["file"]["id"] == str(file_id)
+    schedule_url = f"/schedules/{imported['schedule_ids'][0]}"
+    persisted = api.get(schedule_url, headers=owner)
+    assert persisted.status_code == 200
+    entries = {entry["subject_name"]: entry for entry in persisted.json()["entries"]}
+    assert {name: entry["id"] for name, entry in entries.items()} == {
+        "Физика": str(first_id),
+        "Химия": str(second_id),
+    }
+    normalized = {"teacher_id": teacher["id"], "display_name": "Петрова"}
+    assert entries["Физика"]["teachers"] == [normalized]
+    assert entries["Химия"]["teachers"] == [normalized, {**guest, "teacher_id": None}]
+    assert imported["schedule_ids"] == [str(schedule_id)]
+    assert persisted.json()["id"] == str(schedule_id)
+    assert imported["file"]["schedule_id"] == str(schedule_id)
+    assert api.get(base + "/files", headers=owner, params={"category": "UPLOAD"}).json() == [
+        imported["file"]
+    ]
+
+    validation = imported["validation"]
+    assert validation["status"] == "invalid"
+    overlaps = [conflict for conflict in validation["conflicts"] if conflict["code"] == "TEACHER_OVERLAP"]
+    assert len(overlaps) == 1
+    assert set(overlaps[0]["entry_ids"]) == {str(first_id), str(second_id)}
+    assert api.post(schedule_url + "/validate", headers=owner).json() == validation
+
+
 def test_selected_fields_partial_rows_and_update_scope(api, objects):
     owner, other = sign_in(api), sign_in(api, "other@example.org")
     project = new_project(api, owner)

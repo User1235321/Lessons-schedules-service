@@ -1,5 +1,5 @@
 from typing import Literal, Self
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -9,9 +9,14 @@ from app.api.schemas.files import StoredFileResponse
 from app.api.schemas.schedules import ScheduleValidationResponse, TeacherAssignmentRequest
 from app.api.schemas.table_rows import import_rows
 from app.api.schemas.transfer_values import check_nesting, check_storage_values, parse_nested_json
-from app.application.import_export.schedules import ImportIssue, ImportResult
+from app.application.import_export.schedules import ImportIssue, ImportResult, ScheduleEntryFactory
 from app.domain.scheduling.resources import LessonType
-from app.domain.scheduling.schedule import LessonFormat, ScheduleEntry, TeacherAssignment
+from app.domain.scheduling.schedule import (
+    LessonFormat,
+    ScheduleEntry,
+    TeacherAssignment,
+    validate_entry_fields,
+)
 from app.domain.shared.errors import InvalidValue
 from app.domain.shared.ids import ScheduleEntryId
 from app.domain.shared.week import Weekday
@@ -34,9 +39,9 @@ class ImportedEntry(BaseModel):
     room_assignment_known: bool = False
     teacher_assignments_known: bool = False
 
-    def to_entry(self, entry_id: ScheduleEntryId | None = None) -> ScheduleEntry:
+    def to_entry(self, entry_id: ScheduleEntryId) -> ScheduleEntry:
         return ScheduleEntry(
-            id=entry_id if entry_id is not None else ScheduleEntryId(uuid4()),
+            id=entry_id,
             room_assignment_known=self.room_assignment_known,
             teacher_assignments_known=self.teacher_assignments_known,
             week=self.week,
@@ -56,8 +61,8 @@ class ImportedEntry(BaseModel):
 
 def parse_schedule(
     content: bytes, extension: str, mapping: dict[str, str]
-) -> tuple[list[ScheduleEntry], list[ImportIssue]]:
-    entries = []
+) -> tuple[list[ScheduleEntryFactory], list[ImportIssue]]:
+    entry_factories = []
     issues = []
     for index, raw in import_rows(content, extension):
         if isinstance(raw, ImportIssue):
@@ -76,7 +81,10 @@ def parse_schedule(
             check_nesting(values, "row")
             entry = ImportedEntry.model_validate(values)
             check_storage_values(entry.model_dump())
-            entries.append(entry.to_entry())
+            validate_entry_fields(
+                entry.start_time, entry.end_time, (teacher.teacher_id for teacher in entry.teachers)
+            )
+            entry_factories.append(entry.to_entry)
         except ValidationError as error:
             issues.extend(
                 ImportIssue(index, ".".join(map(str, item["loc"])), item["msg"])
@@ -84,9 +92,9 @@ def parse_schedule(
             )
         except InvalidValue as error:
             issues.append(ImportIssue(index, error.field, error.message))
-    if not entries and not issues:
+    if not entry_factories and not issues:
         issues.append(ImportIssue(None, "entries", "В файле нет занятий"))
-    return entries, issues
+    return entry_factories, issues
 
 
 class UploadedFileResponse(StoredFileResponse):

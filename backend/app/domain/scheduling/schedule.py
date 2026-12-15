@@ -55,19 +55,25 @@ class ScheduleEntry:
     teacher_assignments_known: bool = False
 
     def __post_init__(self) -> None:
-        if self.end_time <= self.start_time:
-            raise InvalidValue("Окончание должно быть позже начала", field="end_time")
-        teacher_ids = [
-            teacher.teacher_id for teacher in self.teachers if teacher.teacher_id is not None
-        ]
-        if len(teacher_ids) != len(set(teacher_ids)):
-            raise InvalidValue("Преподаватель назначен на занятие повторно", field="teachers")
+        validate_entry_fields(
+            self.start_time, self.end_time, (teacher.teacher_id for teacher in self.teachers)
+        )
 
     def check_room_assignment(self) -> None:
         if self.lesson_format is LessonFormat.REMOTE and (
             self.room_id is not None or self.room_name is not None
         ):
             raise InvalidValue("Для дистанционного занятия аудитория не задаётся", field="room_id")
+
+
+def validate_entry_fields(
+    start_time: time, end_time: time, teacher_ids: Iterable[UUID | None]
+) -> None:
+    if end_time <= start_time:
+        raise InvalidValue("Окончание должно быть позже начала", field="end_time")
+    assigned = [teacher_id for teacher_id in teacher_ids if teacher_id is not None]
+    if len(assigned) != len(set(assigned)):
+        raise InvalidValue("Преподаватель назначен на занятие повторно", field="teachers")
 
 
 def teacher_label(value: str) -> str:

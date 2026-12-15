@@ -277,8 +277,14 @@ def test_academic_resources_respect_integer_bounds(
         assert api.get(url, headers=user).json() == updated.json()
 
     for value, reason in (
+        (-1, "Input should be greater than or equal to 1"),
         (0, "Input should be greater than or equal to 1"),
         (MAX_INTEGER + 1, "Input should be less than or equal to 2147483647"),
+        (True, "Input should be a valid integer"),
+        (False, "Input should be a valid integer"),
+        ("2", "Input should be a valid integer"),
+        (1.5, "Input should be a valid integer"),
+        (2.0, "Input should be a valid integer"),
     ):
         rejected_post = api.post(endpoint, json=body | patch_values | {field: value}, headers=user)
         rejected_patch = api.patch(url, json=patch_values | {field: value}, headers=user)

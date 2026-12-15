@@ -158,8 +158,14 @@ def test_project_minutes_respect_integer_bounds(
         assert api.get(path, headers=user).json() == updated.json()
 
     for value, reason in (
+        (-1, "Input should be greater than or equal to 1"),
         (0, "Input should be greater than or equal to 1"),
         (MAX_INTEGER + 1, "Input should be less than or equal to 2147483647"),
+        (True, "Input should be a valid integer"),
+        (False, "Input should be a valid integer"),
+        ("2", "Input should be a valid integer"),
+        (1.5, "Input should be a valid integer"),
+        (2.0, "Input should be a valid integer"),
     ):
         rejected_post = api.post(
             "/projects", json={"name": "Новое имя", **mode, field: value}, headers=user

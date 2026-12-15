@@ -48,7 +48,7 @@ class StudentGroup:
         self.rename(self.name)
         check_student_count(self.student_count)
         self.change_availability(self.availability)
-        self._replace_subgroups(self.subgroups, self.student_count)
+        self._replace_subgroups(self.subgroups, self.student_count, nested=True)
 
     def rename(self, name: str) -> None:
         self.name = clean_name(name, field="name", missing=_MISSING_GROUP_NAME)
@@ -82,14 +82,20 @@ class StudentGroup:
         self.subgroup(subgroup_id)
         self.subgroups = tuple(old for old in self.subgroups if old.id != subgroup_id)
 
-    def _replace_subgroups(self, subgroups: Iterable[Subgroup], student_count: int) -> None:
-        ordered = tuple(sorted(subgroups, key=lambda subgroup: name_key(subgroup.name)))
-        if len({subgroup.id for subgroup in ordered}) != len(ordered):
+    def _replace_subgroups(
+        self, subgroups: Iterable[Subgroup], student_count: int, *, nested: bool = False
+    ) -> None:
+        items = tuple(subgroups)
+        if len({subgroup.id for subgroup in items}) != len(items):
             raise ValueError("Две подгруппы с одним id")  # ошибка в коде, а не во вводе
-        keys = [name_key(subgroup.name) for subgroup in ordered]
-        if len(set(keys)) != len(keys):
-            raise SubgroupNameTaken("В группе уже есть подгруппа с таким названием", field="name")
-        in_subgroups = sum(subgroup.student_count for subgroup in ordered)
+        keys: set[str] = set()
+        for index, subgroup in enumerate(items):
+            key = name_key(subgroup.name)
+            if key in keys:
+                field = f"subgroups.{index}.name" if nested else "name"
+                raise SubgroupNameTaken("В группе уже есть подгруппа с таким названием", field=field)
+            keys.add(key)
+        in_subgroups = sum(subgroup.student_count for subgroup in items)
         if in_subgroups > student_count:  # F_Data_12
             raise SubgroupsExceedGroup(
                 f"В подгруппах {in_subgroups} студентов, а в группе {student_count}",
@@ -97,4 +103,4 @@ class StudentGroup:
                 group_student_count=student_count,
                 subgroups_student_count=in_subgroups,
             )
-        self.subgroups = ordered
+        self.subgroups = tuple(sorted(items, key=lambda subgroup: name_key(subgroup.name)))

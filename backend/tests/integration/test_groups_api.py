@@ -105,7 +105,7 @@ def test_group_post_rejects_bad_nested_data_without_writing(
 @pytest.mark.parametrize(
     ("second_changes", "status", "code", "field"),
     [
-        ({"name": " 301-1 "}, 409, "SUBGROUP_NAME_TAKEN", "name"),
+        ({"name": " 301-1 "}, 409, "SUBGROUP_NAME_TAKEN", "subgroups.1.name"),
         ({"student_count": 15}, 422, "SUBGROUPS_EXCEED_GROUP", "student_count"),
         ({"student_count": 0}, 422, "INVALID_VALUE", "subgroups.1.student_count"),
         (
@@ -134,6 +134,29 @@ def test_nested_group_creation_enforces_domain_rules(
     assert response.status_code == status
     assert response.json()["code"] == code
     assert response.json()["details"]["field"] == field
+    assert api.get(path, headers=user).json() == []
+    assert api.get(f"/projects/{project}/subgroups", headers=user).json() == []
+
+
+def test_nested_duplicate_name_reports_original_request_index(
+    api: TestClient, user: dict[str, str], project: str
+) -> None:
+    path = f"/projects/{project}/groups"
+    body = {
+        "name": "301",
+        "student_count": 24,
+        "subgroups": [
+            {"name": "Z", "student_count": 8},
+            {"name": "A", "student_count": 8},
+            {"name": " z ", "student_count": 8},
+        ],
+    }
+
+    response = api.post(path, json=body, headers=user)
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "SUBGROUP_NAME_TAKEN"
+    assert response.json()["details"] == {"field": "subgroups.2.name"}
     assert api.get(path, headers=user).json() == []
     assert api.get(f"/projects/{project}/subgroups", headers=user).json() == []
 
@@ -312,6 +335,7 @@ def test_subgroup_names_are_unique_in_group(
     )
 
     assert (response.status_code, response.json()["code"]) == (409, "SUBGROUP_NAME_TAKEN")
+    assert response.json()["details"] == {"field": "name"}
 
 
 def test_subgroup_needs_existing_group_of_project(

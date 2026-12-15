@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.api_calls import created, new_project, sign_in
+from tests.api_calls import assert_schema_error, created, new_project, sign_in
 
 
 def interval(week: str = "ODD", day: str = "MONDAY", start: str = "09:00", end: str = "18:00"):
@@ -69,6 +69,32 @@ def test_preferences_are_optional_and_repeats_collapse(
 
     assert teacher["preferences"] == []
     assert teacher["availability"] == [interval()]
+
+
+def test_teacher_writes_reject_unknown_top_level_and_nested_fields(
+    api: TestClient, user: dict[str, str], project: str, physics: str
+) -> None:
+    path = f"/projects/{project}/teachers"
+    original = teacher_body(physics)
+    teacher = created(api, path, user, original)
+    body = original | {"full_name": "Петров Пётр Петрович"}
+    invalid_capability = original["capabilities"][0] | {"unexpected": True}
+    cases = (
+        (body | {"unexpected": True}, "unexpected"),
+        (body | {"capabilities": [invalid_capability]}, "capabilities.0.unexpected"),
+        (body | {"preferences": [interval() | {"unexpected": True}]}, "preferences.0.unexpected"),
+    )
+
+    for payload, field in cases:
+        assert_schema_error(
+            api.post(path, json=payload, headers=user), field, "Extra inputs are not permitted"
+        )
+        assert_schema_error(
+            api.patch(f"{path}/{teacher['id']}", json=payload, headers=user),
+            field,
+            "Extra inputs are not permitted",
+        )
+    assert api.get(path, headers=user).json() == [teacher]
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, WithJsonSchema
 
 from app.api.schemas.paths import inside
-from app.application.academic.groups import SubgroupInGroup
+from app.application.academic.groups import SubgroupDraft, SubgroupInGroup
 from app.application.academic.teachers import TeacherChanges, TeacherDraft
 from app.domain.academic.capability import Capability
 from app.domain.academic.group import StudentGroup
@@ -39,14 +39,32 @@ HourMinute = Annotated[
     ),
 ]
 # Больше в колонку integer не поместится. Это предел хранения, а не правило предметной области
-StudentCount = Annotated[int, Field(le=2**31 - 1)]
+_MAX_STUDENT_COUNT = 2**31 - 1
+StudentCount = Annotated[int, Field(strict=True, le=_MAX_STUDENT_COUNT)]
 
 
-class SubjectRequest(BaseModel):
+def _reject_null_student_count(value: object) -> object:
+    if value is None:
+        raise ValueError("Число студентов не может быть null")
+    return value
+
+
+StudentCountPatch = Annotated[
+    StudentCount | None,
+    BeforeValidator(_reject_null_student_count),
+    WithJsonSchema({"type": "integer", "maximum": _MAX_STUDENT_COUNT}),
+]
+
+
+class AcademicRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SubjectRequest(AcademicRequest):
     name: str
 
 
-class SubjectUpdateRequest(BaseModel):
+class SubjectUpdateRequest(AcademicRequest):
     name: str | None = None
 
 
@@ -59,7 +77,7 @@ class SubjectResponse(BaseModel):
         return cls(id=subject.id, name=subject.name)
 
 
-class CapabilitySchema(BaseModel):
+class CapabilitySchema(AcademicRequest):
     subject_id: UUID
     lesson_type: LessonType
 
@@ -71,9 +89,7 @@ class CapabilitySchema(BaseModel):
         return cls(subject_id=capability.subject_id, lesson_type=capability.lesson_type)
 
 
-class IntervalSchema(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class IntervalSchema(AcademicRequest):
     week: Literal["ODD", "EVEN"]
     weekday: Weekday
     start_time: HourMinute
@@ -107,7 +123,7 @@ def _capabilities(items: list[CapabilitySchema]) -> tuple[Capability, ...]:
     return tuple(item.to_domain() for item in items)
 
 
-class TeacherRequest(BaseModel):
+class TeacherRequest(AcademicRequest):
     """Обязательны ФИО, хотя бы одна пара и хотя бы один промежуток доступности (F_Data_4)."""
 
     full_name: str
@@ -124,7 +140,7 @@ class TeacherRequest(BaseModel):
         )
 
 
-class TeacherUpdateRequest(BaseModel):
+class TeacherUpdateRequest(AcademicRequest):
     """Присланный набор заменяется целиком. Отсутствующий или null — не меняется."""
 
     full_name: str | None = None
@@ -163,9 +179,7 @@ class TeacherResponse(BaseModel):
         )
 
 
-class GroupRequest(BaseModel):
-    """Группа создаётся без подгрупп: они добавляются через /subgroups."""
-
+class StudentGroupFields(AcademicRequest):
     name: str
     student_count: StudentCount
     availability: list[IntervalSchema] = Field(default_factory=list)
@@ -174,9 +188,24 @@ class GroupRequest(BaseModel):
         return intervals_to_domain("availability", self.availability)
 
 
-class GroupUpdateRequest(BaseModel):
+class GroupRequest(StudentGroupFields):
+    subgroups: list[StudentGroupFields] = Field(default_factory=list)
+
+    def to_subgroups(self) -> tuple[SubgroupDraft, ...]:
+        subgroups = []
+        for index, item in enumerate(self.subgroups):
+            with inside(f"subgroups.{index}"):
+                subgroups.append(
+                    SubgroupDraft(item.name, item.student_count, item.to_availability())
+                )
+        return tuple(subgroups)
+
+
+class GroupUpdateRequest(AcademicRequest):
+    """Состав группы меняется через отдельный CRUD подгрупп."""
+
     name: str | None = None
-    student_count: StudentCount | None = None
+    student_count: StudentCountPatch = None
     availability: list[IntervalSchema] | None = None
 
     def to_availability(self) -> tuple[WeeklyInterval, ...] | None:
@@ -218,21 +247,15 @@ class GroupResponse(BaseModel):
         )
 
 
-class SubgroupRequest(BaseModel):
+class SubgroupRequest(StudentGroupFields):
     group_id: UUID
-    name: str
-    student_count: StudentCount
-    availability: list[IntervalSchema] = Field(default_factory=list)
-
-    def to_availability(self) -> tuple[WeeklyInterval, ...]:
-        return intervals_to_domain("availability", self.availability)
 
 
-class SubgroupUpdateRequest(BaseModel):
+class SubgroupUpdateRequest(AcademicRequest):
     """Перенести подгруппу в другую группу нельзя: group_id здесь нет."""
 
     name: str | None = None
-    student_count: StudentCount | None = None
+    student_count: StudentCountPatch = None
     availability: list[IntervalSchema] | None = None
 
     def to_availability(self) -> tuple[WeeklyInterval, ...] | None:

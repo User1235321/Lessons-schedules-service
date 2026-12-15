@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.api_calls import created, new_project, sign_in
+from tests.api_calls import assert_schema_error, created, new_project, sign_in
 
 MAX_INTEGER = 2**31 - 1
 
@@ -82,6 +82,25 @@ def test_rooms_lifecycle_and_capabilities(api: TestClient) -> None:
     assert cleared.json()["capabilities"] == []
     assert api.delete(f"{endpoint}/{room['id']}", headers=user).status_code == 204
     assert api.get(f"{endpoint}/{room['id']}", headers=user).status_code == 404
+
+
+def test_room_patch_rejects_null_capacity_and_preserves_omitted_capacity(api: TestClient) -> None:
+    user = sign_in(api)
+    project_id = new_project(api, user)
+    endpoint = path(project_id, "rooms")
+    room = created(api, endpoint, user, room_payload())
+    url = f"{endpoint}/{room['id']}"
+
+    updated = api.patch(url, json={"name": "Аудитория 2"}, headers=user)
+    assert updated.status_code == 200
+    expected = room | {"name": "Аудитория 2"}
+    assert updated.json() == expected
+    assert api.get(url, headers=user).json() == expected
+
+    for changes in ({"capacity": None}, {"capacity": None, "name": "Аудитория 3"}):
+        rejected = api.patch(url, json=changes, headers=user)
+        assert_schema_error(rejected, "capacity", "Value error, Поле не может быть null")
+        assert api.get(url, headers=user).json() == expected
 
 
 def test_rooms_reject_invalid_values_and_duplicate_names(api: TestClient) -> None:
@@ -234,6 +253,37 @@ def test_workloads_support_all_targets_formats_and_duration(api: TestClient) -> 
     assert cleared.json()["duration_minutes"] is None
     assert api.get(f"{endpoint}/{first['id']}", headers=user).json() == cleared.json()
     assert api.delete(f"{endpoint}/{third['id']}", headers=user).status_code == 204
+
+
+def test_group_patch_keeps_workload_reference_to_nested_subgroup(api: TestClient) -> None:
+    user = sign_in(api)
+    project_id = new_project(api, user)
+    physics = subject(api, user, project_id)
+    students = created(
+        api,
+        path(project_id, "groups"),
+        user,
+        {
+            "name": "301",
+            "student_count": 20,
+            "subgroups": [{"name": "301-1", "student_count": 10}],
+        },
+    )
+    subgroup = students["subgroups"][0]
+    workloads = path(project_id, "workloads")
+    workload = created(
+        api, workloads, user, workload_payload(physics["id"], "subgroup_id", subgroup["id"])
+    )
+    group_url = f"{path(project_id, 'groups')}/{students['id']}"
+
+    rejected = api.patch(group_url, json={"name": "302", "subgroups": []}, headers=user)
+
+    assert_schema_error(rejected, "subgroups", "Extra inputs are not permitted")
+    assert api.get(group_url, headers=user).json() == students
+    updated = api.patch(group_url, json={"name": "302"}, headers=user)
+    assert updated.status_code == 200
+    assert updated.json() == students | {"name": "302"}
+    assert api.get(f"{workloads}/{workload['id']}", headers=user).json() == workload
 
 
 @pytest.mark.parametrize(

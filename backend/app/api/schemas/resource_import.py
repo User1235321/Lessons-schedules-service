@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from app.api.schemas import academic, academic_resources
 from app.api.schemas.column_mapping import mapped_columns
@@ -13,7 +13,8 @@ from app.domain.shared.errors import InvalidValue
 
 SCHEMAS = {
     "subjects": (academic.SubjectRequest, academic.SubjectUpdateRequest),
-    "groups": (academic.GroupRequest, academic.GroupUpdateRequest),
+    # В импорте ресурсов группы и подгруппы идут отдельными строками.
+    "groups": (academic.StudentGroupFields, academic.GroupUpdateRequest),
     "subgroups": (academic.SubgroupRequest, academic.SubgroupUpdateRequest),
     "teachers": (academic.TeacherRequest, academic.TeacherUpdateRequest),
     "rooms": (academic_resources.RoomRequest, academic_resources.RoomUpdateRequest),
@@ -24,6 +25,7 @@ SCHEMAS = {
 
 _NESTED = {"capabilities", "availability", "preferences", "group_ids", "scope", "parameters"}
 _INTERVAL_FIELDS = {"day": "weekday", "start": "start_time", "end": "end_time"}
+_TABLE_INTEGER = TypeAdapter(int)
 
 
 def _legacy_intervals(items: list) -> list:
@@ -92,6 +94,15 @@ def resource_rows(content, extension, resource, mapping):
                 raise InvalidValue("Некорректный UUID", field="id") from None
             if extension != "json":
                 values = {k: v for k, v in values.items() if v not in ("", None)}
+                if resource in ("groups", "subgroups") and "student_count" in values:
+                    try:
+                        values["student_count"] = _TABLE_INTEGER.validate_python(
+                            values["student_count"]
+                        )
+                    except ValidationError as error:
+                        raise InvalidValue(
+                            error.errors()[0]["msg"], field="student_count"
+                        ) from error
                 for key in values.keys() & _NESTED:
                     if isinstance(values[key], str):
                         values[key] = parse_nested_json(values[key], key)
